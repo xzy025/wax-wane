@@ -2,6 +2,7 @@ import { hashPayload } from './pointInTime'
 import type { AShareData, KlineFetchResult } from '../services/ashare'
 import type { KplRealtimeLadder } from '../services/kaipanlaLadder'
 import type { DataEnvelope, DataStatus } from './dataQuality'
+import { defaultProviderOrder } from './liveSourcePolicy'
 import { evaluateMarketDataQuality, type MarketDataSourceTier, type MarketDataUse } from './qualityPolicy'
 
 export const MARKET_DATA_ENVELOPE_SCHEMA_VERSION = 'market-data-envelope-v1'
@@ -182,7 +183,8 @@ export class MarketDataProviderRegistry {
 
   resolve(datasetId: MarketDatasetId, preferredIds: readonly string[] = []): MarketDataProviderDescriptor | null {
     const available = this.list(datasetId)
-    for (const id of preferredIds) {
+    const order = preferredIds.length ? preferredIds : defaultProviderOrder(datasetId)
+    for (const id of order) {
       const preferred = available.find((provider) => provider.id === id)
       if (preferred) return preferred
     }
@@ -210,12 +212,16 @@ export function isMarketDataAllowedForPurpose(
 
 /** Registry is descriptive only; it never turns a listed capability into a successful fetch. */
 export function createDefaultMarketDataProviderRegistry(): MarketDataProviderRegistry {
+  // Registration describes capability. Default selection for quote/kline is
+  // Tencent, then Sina; East Money remains for its unique datasets and as a
+  // last resort. The calendar primary is the official exchange feed.
   return new MarketDataProviderRegistry()
-    .register({ id: 'eastmoney', datasets: ['quote', 'kline', 'limit-pool', 'flow', 'board'], license: 'public', credentialMode: 'anonymous', purposes: ['research', 'display', 'scoring'] })
     .register({ id: 'tencent', datasets: ['quote', 'kline'], license: 'public', credentialMode: 'anonymous', purposes: ['research', 'display', 'scoring'] })
     .register({ id: 'sina', datasets: ['quote', 'kline', 'limit-pool'], license: 'public', credentialMode: 'anonymous', purposes: ['research', 'display', 'scoring'] })
+    .register({ id: 'eastmoney', datasets: ['quote', 'kline', 'limit-pool', 'flow', 'board'], license: 'public', credentialMode: 'anonymous', purposes: ['research', 'display', 'scoring'] })
     .register({ id: 'kaipanla', datasets: ['ladder', 'limit-pool', 'flow', 'board'], license: 'unknown', credentialMode: 'anonymous', purposes: ['research', 'display', 'scoring'] })
     .register({ id: 'quicktiny', datasets: ['ladder', 'flow', 'board'], license: 'unknown', credentialMode: 'configured', purposes: ['research', 'display', 'scoring'] })
+    .register({ id: 'szse-official-calendar', datasets: ['calendar'], license: 'public', credentialMode: 'anonymous', purposes: ['research', 'display'] })
     .register({ id: 'trading-calendar-config', datasets: ['calendar'], license: 'unknown', credentialMode: 'configured', purposes: ['research', 'display'] })
 }
 
@@ -254,7 +260,7 @@ export function envelopeForAShare(
   if (!data) {
     return createMarketDataEnvelope<AShareData>({
       datasetId: 'quote',
-      provider: 'eastmoney+sina',
+      provider: 'tencent+sina',
       data: null,
       expectedTradeDate,
       missingReasons: ['A股综合行情响应为空'],

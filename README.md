@@ -169,7 +169,10 @@ npm run typecheck:server  # 后端 TypeScript 检查
 npm test                  # 前端与浏览器端逻辑测试
 npm run test:server       # 后端测试
 npm run build             # 生产构建
+npm run calendar:refresh --prefix server  # 强制刷新交易所交易日历
 ```
+
+交易日以深交所公布的月历为主、上交所查询为辅，并缓存 12 小时。刷新方式见 [docs/trading-calendar.md](docs/trading-calendar.md)。
 
 GitHub Actions 在 Node.js 22 上依次执行依赖安装、lint、后端类型检查、前后端测试和生产构建。推送到 `refactor/split-public-private` 或 `main`，以及针对这两条分支的 pull request，都会跑这套检查。配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
 

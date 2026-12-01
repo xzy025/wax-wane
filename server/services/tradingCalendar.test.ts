@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setOfficialTradingCalendarForTests } from './exchangeCalendar'
 import {
   isTradingDay,
   isTradingDayAt,
@@ -12,8 +13,13 @@ import {
 
 const tempRoots: string[] = []
 
+beforeEach(() => {
+  vi.stubEnv('TRADING_CALENDAR_CACHE_FILE', join(process.cwd(), 'missing-official-calendar.json'))
+})
+
 afterEach(() => {
   setTradingCalendarForTests(null)
+  setOfficialTradingCalendarForTests(undefined)
   vi.unstubAllEnvs()
   for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -49,6 +55,36 @@ describe('trading calendar boundary', () => {
       '2026-09-02',
       '2026-09-03',
     ])
+  })
+
+  it('uses the official exchange calendar ahead of a hand-maintained file', () => {
+    const root = mkdtempSync(join(process.cwd(), 'trading-calendar-test-'))
+    tempRoots.push(root)
+    const path = join(root, 'calendar.json')
+    writeFileSync(path, JSON.stringify({
+      schemaVersion: 'cn-trading-calendar-v1',
+      source: 'exchange-holiday-plan',
+      version: '2026.09.01',
+      tradingDates: ['2026-01-01'],
+    }))
+    vi.stubEnv('TRADING_CALENDAR_FILE', path)
+    setOfficialTradingCalendarForTests({
+      schemaVersion: 'cn-official-trading-calendar-v1',
+      source: 'szse',
+      version: '2026-12-01T00:00:00.000Z',
+      fetchedAt: '2026-12-01T00:00:00.000Z',
+      coverageFrom: '2026-01-01',
+      coverageTo: '2026-01-06',
+      knownDates: ['2026-01-01', '2026-01-05'],
+      tradingDates: ['2026-01-05'],
+      sources: ['szse'],
+      disagreements: [],
+    })
+
+    expect(isTradingDay('2026-01-01')).toBe(false)
+    expect(isTradingDay('2026-01-05')).toBe(true)
+    expect(tradingCalendarSource()).toBe('szse')
+    expect(tradingCalendarVersion()).toBe('2026-12-01T00:00:00.000Z')
   })
 
   it('uses a versioned, audited calendar file when configured', () => {

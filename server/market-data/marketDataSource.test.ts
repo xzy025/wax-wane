@@ -128,8 +128,13 @@ describe('market data envelope and provider registry', () => {
 
   it('describes current source capabilities without claiming fetch success', () => {
     const registry = createDefaultMarketDataProviderRegistry()
+    expect(registry.resolve('quote')?.id).toBe('tencent')
+    expect(registry.resolve('kline')?.id).toBe('tencent')
     expect(registry.resolve('kline', ['tencent'])?.id).toBe('tencent')
-    expect(registry.list('calendar').map((provider) => provider.id)).toEqual(['trading-calendar-config'])
+    expect(registry.resolve('limit-pool')?.id).toBe('eastmoney')
+    expect(registry.resolve('flow')?.id).toBe('eastmoney')
+    expect(registry.resolve('calendar')?.id).toBe('szse-official-calendar')
+    expect(registry.list('calendar').map((provider) => provider.id)).toEqual(['szse-official-calendar', 'trading-calendar-config'])
     expect(registry.resolve('quote', ['missing', 'sina'])?.id).toBe('sina')
   })
 

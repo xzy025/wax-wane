@@ -3,6 +3,7 @@
 
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { createCache, sessionTtl } from '../lib/cache'
 import { createComponentQuality, type DataComponentQuality } from '../market-data/dataQuality'
 import { fetchThsWebHotList, type ThsWebHotListResult } from '../market-data/providers/ths/web'
@@ -105,7 +106,7 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
  * so the caller's ranking survives even when both hosts are unreachable.
  */
 async function fetchEastMoneyDetail(secids: string): Promise<Record<string, any>> {
-  const hosts = ['push2.eastmoney.com', 'push2delay.eastmoney.com']
+  const hosts = liveQuoteHosts(['push2.eastmoney.com', 'push2delay.eastmoney.com'])
   for (const host of hosts) {
     try {
       const url = `https://${host}/api/qt/ulist.np/get?fltt=2&secids=${secids}&fields=f2,f3,f12,f14`

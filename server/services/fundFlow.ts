@@ -6,10 +6,11 @@
 //   env 门控:FUNDRES_FUNDFLOW=0 关闭主力净流入取数(成交量排名不受影响,仍展示)。
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { CLIST_FS } from '../config/market'
 import { toSecids } from './emQuotes'
 
-// 资金流走 push2delay(实测对本机最宽松,fid=f62/ulist 须带 ut token)。多镜像轮换容错。
+// 资金流是东财独有字段。盘中 liveQuoteHosts 会去掉 push2delay（约 15 分钟延迟）；收盘后仍可作镜像。fid=f62/ulist 须带 ut token。
 const FF_HOSTS = ['push2delay.eastmoney.com', 'push2.eastmoney.com', '82.push2.eastmoney.com']
 const FF_UT = 'b2884a393a59ad64002292a3e90d46a5'
 const FF_PZ = 100 // EM 每页上限
@@ -43,8 +44,9 @@ async function fetchRankPage(
   attempt = 0,
   fields = 'f12,f62,f184',
 ): Promise<Record<string, unknown>[]> {
-  for (let i = 0; i < FF_HOSTS.length; i++) {
-    const host = FF_HOSTS[(pn + i) % FF_HOSTS.length]
+  const hosts = liveQuoteHosts(FF_HOSTS)
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[(pn + i) % hosts.length]
     const url =
       `https://${host}/api/qt/clist/get?pn=${pn}&pz=${FF_PZ}&po=1&np=1&fltt=2&invt=2&ut=${FF_UT}&fid=${fid}` +
       `&fs=${encodeURIComponent(CLIST_FS)}&fields=${fields}`

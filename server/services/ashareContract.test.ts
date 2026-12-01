@@ -57,6 +57,19 @@ it('identifies Sina fallback evidence independently of Eastmoney', async () => {
   expect(result.evidence?.endpointVersion).toBe(result.endpointVersion)
   expect(result.warnings).toContain('provider-time-unavailable:sina')
 })
+it('prefers Tencent and does not call East Money for an ordinary daily bar', async () => {
+  mocks.proxy.mockResolvedValueOnce(new Response(JSON.stringify({
+    data: { sz000001: { qfqday: [['2026-09-08', '10', '11', '12', '9', '100']] } },
+  })))
+  mocks.em.mockResolvedValue(new Response(JSON.stringify({
+    data: { name: '平安银行', klines: ['2026-09-08,1,2,3,0.5,1,1,1,1'] },
+  })))
+  const { fetchStockKline } = await import('./ashare')
+  const result = await fetchStockKline('000001', 101, 1)
+  expect(result.provider).toBe('tencent')
+  expect(result.klines[0]?.close).toBe(11)
+  expect(mocks.em).not.toHaveBeenCalled()
+})
 it('research Eastmoney-only requests do not fall through to unrelated providers', async () => {
   mocks.em.mockRejectedValue(new Error('offline'))
   const { fetchStockKline } = await import('./ashare')

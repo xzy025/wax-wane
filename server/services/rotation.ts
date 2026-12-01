@@ -9,6 +9,7 @@
 // 板块即指数(secid 90.BKxxxx),复用 fetchIndexKline 取日线;所有窗口从同一段 closes 现算。
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { createCache, sessionTtl, type Cache } from '../lib/cache'
 import { todayShanghai } from '../lib/time'
 import { fetchIndexKline, fetchStockKline, type IndexKlineBar } from './ashare'
@@ -160,8 +161,9 @@ async function fetchClistPage(
   category: EastmoneyRotationCategory,
   pn: number,
 ): Promise<ClistPageResult | null> {
-  for (let i = 0; i < CLIST_HOSTS.length; i++) {
-    const host = CLIST_HOSTS[(pn + i) % CLIST_HOSTS.length]
+  const hosts = liveQuoteHosts(CLIST_HOSTS)
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[(pn + i) % hosts.length]
     const url =
       'https://' + host + '/api/qt/clist/get?pn=' + pn + '&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3' +
       '&fs=' + encodeURIComponent(FS[category]) + '&fields=f12,f13,f14,f3,f6'
@@ -653,8 +655,9 @@ export function rankTopMovers<T extends { changePct: number }>(members: T[], n: 
 export async function fetchBoardConstituents(
   bkCode: string,
 ): Promise<{ code: string; name: string; amount: number; changePct: number }[]> {
-  for (let i = 0; i < CLIST_HOSTS.length; i++) {
-    const host = CLIST_HOSTS[i]
+  const hosts = liveQuoteHosts(CLIST_HOSTS)
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i]
     const url =
       `https://${host}/api/qt/clist/get?pn=1&pz=200&po=1&np=1&fltt=2&invt=2&fid=f6` +
       `&fs=${encodeURIComponent(`b:${bkCode}`)}&fields=f12,f14,f6,f3`
