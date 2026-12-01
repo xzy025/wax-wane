@@ -116,6 +116,23 @@ export function normalizeConfirmedScreenerArchive(v: unknown): ScreenerSnapshot 
     return null
   }
 
+  const rawFallback = dq.sourceFallback
+  const sourceFallback =
+    typeof rawFallback === 'object' &&
+    rawFallback !== null &&
+    typeof (rawFallback as Record<string, unknown>).from === 'string' &&
+    ((rawFallback as Record<string, unknown>).from as string).length > 0 &&
+    typeof (rawFallback as Record<string, unknown>).to === 'string' &&
+    ((rawFallback as Record<string, unknown>).to as string).length > 0 &&
+    typeof (rawFallback as Record<string, unknown>).reason === 'string' &&
+    ((rawFallback as Record<string, unknown>).reason as string).length > 0
+      ? {
+          from: (rawFallback as Record<string, unknown>).from as string,
+          to: (rawFallback as Record<string, unknown>).to as string,
+          reason: (rawFallback as Record<string, unknown>).reason as string,
+        }
+      : undefined
+
   const normalizedQuality = evaluateScreenerQuality({
     sources: dq.sources as string[],
     universeCoverage: dq.universeCoverage,
@@ -123,6 +140,7 @@ export function normalizeConfirmedScreenerArchive(v: unknown): ScreenerSnapshot 
     historyCoverage: dq.historyCoverage,
     crossSourceAgreement: dq.crossSourceAgreement,
     freshQuoteCoverage: dq.freshQuoteCoverage,
+    ...(sourceFallback ? { sourceFallback } : {}),
   })
   if (!normalizedQuality.passed) return null
   const normalized = { ...(v as ScreenerSnapshot), dataQuality: normalizedQuality }

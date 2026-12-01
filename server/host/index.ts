@@ -27,6 +27,25 @@ export {
 } from '../config/market'
 export type { HoldingsConfig } from '../config/market'
 
+// ── 选股数据层兜底（盘后全市场行情采集，纯数据层不含战法阈值）────────
+export {
+  CLOSE_QUOTE_COVERAGE_FLOOR,
+  CLOSE_UNIVERSE_COVERAGE_FLOOR,
+  collectCloseUniverseViaTencent,
+  collectCloseUniverseWithFallback,
+  fetchTencentFullMarketRank,
+} from '../services/screenerCloseFallback'
+export type {
+  CloseUniverseCollection,
+  CloseUniverseFallbackDeps,
+  PrimaryCloseClistResult,
+  TencentRankCollection,
+  TencentRankItem,
+} from '../services/screenerCloseFallback'
+export { fetchTencentBatchQuotesDetailed } from '../services/screenerLiveQuotes'
+export type { BatchQuoteResult } from '../services/screenerLiveQuotes'
+export type { ScreenerSourceFallback } from '../services/screenerDataContract'
+
 // ── 契约类型 ─────────────────────────────────────────────────────────
 export { STRATEGY_CONTRACT_VERSION } from '../strategy/contract'
 export type {
