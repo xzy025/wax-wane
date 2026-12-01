@@ -41,6 +41,8 @@ export interface ScreenerLiveQuote {
   amount: number // 元
   volumeRatio?: number
   turnoverRate?: number
+  /** 总市值（元），公开源提供时填入。 */
+  marketCap?: number
   /** 集合竞价指示价；来源不提供或语义无法验证时保持 null。 */
   indicativePrice?: number | null
   /** 集合竞价累计撮合额；当前免费源通常与 amount 同口径。 */
@@ -78,6 +80,13 @@ export interface IntradayBar {
   volumeProjected: true
 }
 
+/** 主数据源失败后切换到备用公开源的审计元数据，随快照归档保留。 */
+export interface ScreenerSourceFallback {
+  from: string
+  to: string
+  reason: string
+}
+
 /** 数据质量门的结果。**这是数据侧口径，不是战法口径** —— 判的是行情覆盖率与跨源一致率。 */
 export interface ScreenerDataQuality {
   passed: boolean
@@ -88,6 +97,8 @@ export interface ScreenerDataQuality {
   crossSourceAgreement: number
   freshQuoteCoverage: number
   warnings: string[]
+  /** 发生全市场数据源切换（如东财 push2 clist 失败切到腾讯）时记录，归档可见。 */
+  sourceFallback?: ScreenerSourceFallback
 }
 
 export interface ScreenerQualityInput {
@@ -97,6 +108,7 @@ export interface ScreenerQualityInput {
   historyCoverage: number
   crossSourceAgreement: number
   freshQuoteCoverage: number
+  sourceFallback?: ScreenerSourceFallback
 }
 
 /**

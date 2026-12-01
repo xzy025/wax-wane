@@ -69,7 +69,7 @@ function getProxyAgent(): SocksProxyAgent | undefined {
 
 export async function fetchWithProxy(url: string, options: any = {}): Promise<FetchResponse> {
   const hostname = new URL(url).hostname
-  const isMarket = ['eastmoney.com', 'sinajs.cn', 'gtimg.cn', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn']
+  const isMarket = ['eastmoney.com', 'sinajs.cn', 'gtimg.cn', 'finance.qq.com', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn']
     .some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))
   // Explicit market-only routing; never silently route LLM traffic through it.
   const configuredMarketProxy = process.env.MARKET_DATA_HTTP_PROXY
@@ -112,6 +112,7 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
     url.includes('eastmoney.com') ||
     url.includes('sinajs.cn') ||
     url.includes('gtimg.cn') ||
+    url.includes('finance.qq.com') ||
     url.includes('longhuvip.com') ||
     url.includes('quicktiny.cn') ||
     url.includes('sse.com.cn') ||

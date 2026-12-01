@@ -186,32 +186,57 @@ export function parseTencentBatchQuotes(text: string, capturedAt = new Date().to
     const price = n(parts[3])
     const prevClose = n(parts[4])
     const open = n(parts[5])
-    const amount = n(parts[37]) * 10_000
+    const preciseAmount = n((parts[35] ?? '').split('/')[2])
+    const amount = preciseAmount > 0 ? preciseAmount : n(parts[37]) * 10_000
     const quoteTime = isoTime(rawTime)
+    const volumeRatio = parts.length > 49 ? n(parts[49]) : 0
+    const marketCapYi = parts.length > 45 ? n(parts[45]) : 0
     out.push({
       code: match[1], name: parts[1] ?? '', tradeDate: isoDate(rawTime), quoteTime, capturedAt, source: 'tencent',
       price, prevClose, open, high: n(parts[33]), low: n(parts[34]),
       volume: n(parts[6]), amount,
       changePct: n(parts[32]) || (prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0),
       turnoverRate: n(parts[38]),
+      ...(volumeRatio > 0 ? { volumeRatio } : {}),
+      ...(marketCapYi > 0 ? { marketCap: marketCapYi * 1e8 } : {}),
       ...auctionBook({ price, open, amount, quoteTime }),
     })
   }
   return out
 }
 
-async function mapChunks<T>(codes: string[], worker: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
+export interface BatchQuoteResult {
+  quotes: ScreenerLiveQuote[]
+  failedChunks: number[]
+  totalChunks: number
+}
+
+async function mapChunksDetailed<T>(
+  codes: string[],
+  worker: (chunk: string[]) => Promise<T[]>,
+): Promise<{ items: T[]; failedChunks: number[]; totalChunks: number }> {
   const chunks: string[][] = []
   for (let i = 0; i < codes.length; i += CHUNK_SIZE) chunks.push(codes.slice(i, i + CHUNK_SIZE))
-  const results: T[] = []
+  const items: T[] = []
+  const failedChunks: number[] = []
   let cursor = 0
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
     while (cursor < chunks.length) {
       const index = cursor++
-      try { results.push(...await worker(chunks[index])) } catch { /* caller handles missing rows */ }
+      try {
+        items.push(...await worker(chunks[index]))
+      } catch {
+        failedChunks.push(index + 1)
+      }
     }
   }))
-  return results
+  failedChunks.sort((a, b) => a - b)
+  return { items, failedChunks, totalChunks: chunks.length }
+}
+
+async function mapChunks<T>(codes: string[], worker: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
+  const { items } = await mapChunksDetailed(codes, worker)
+  return items
 }
 
 export function fetchSinaBatchQuotes(codes: string[]): Promise<ScreenerLiveQuote[]> {
@@ -230,12 +255,29 @@ export function fetchSinaBatchQuotes(codes: string[]): Promise<ScreenerLiveQuote
   })
 }
 
-export function fetchTencentBatchQuotes(codes: string[]): Promise<ScreenerLiveQuote[]> {
-  return mapChunks(codes, async (chunk) => {
-    const res = await fetchWithProxy(`https://qt.gtimg.cn/q=${chunk.map(symbol).join(',')}`, {
-      headers: { ...SINA_HEADERS, Referer: 'https://gu.qq.com/' }, signal: AbortSignal.timeout(6_000),
-    })
-    if (!res.ok) throw new Error(`Tencent quote HTTP ${res.status}`)
-    return parseTencentBatchQuotes(decodeGbk(await res.arrayBuffer()))
+async function fetchTencentChunk(chunk: string[]): Promise<ScreenerLiveQuote[]> {
+  const res = await fetchWithProxy(`https://qt.gtimg.cn/q=${chunk.map(symbol).join(',')}`, {
+    headers: { ...SINA_HEADERS, Referer: 'https://gu.qq.com/' }, signal: AbortSignal.timeout(6_000),
   })
+  if (!res.ok) throw new Error(`Tencent quote HTTP ${res.status}`)
+  return parseTencentBatchQuotes(decodeGbk(await res.arrayBuffer()))
+}
+
+export function fetchTencentBatchQuotes(codes: string[]): Promise<ScreenerLiveQuote[]> {
+  return mapChunks(codes, fetchTencentChunk)
+}
+
+/**
+ * 批量拉取腾讯行情并报告失败分片编号（1-based），供盘后全市场兜底的严格质量门控使用。
+ * 单片失败会做一次重试；仍失败则计入 failedChunks，由调用方拦住不完整结果。
+ */
+export async function fetchTencentBatchQuotesDetailed(codes: string[]): Promise<BatchQuoteResult> {
+  const { items, failedChunks, totalChunks } = await mapChunksDetailed(codes, async (chunk) => {
+    try {
+      return await fetchTencentChunk(chunk)
+    } catch {
+      return await fetchTencentChunk(chunk)
+    }
+  })
+  return { quotes: items, failedChunks, totalChunks }
 }
