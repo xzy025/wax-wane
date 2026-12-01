@@ -260,6 +260,7 @@ export default {
     refresh: '刷新',
     loadFail: '板块数据获取失败（请确认本地服务在运行）',
     noData: '暂无数据',
+    partial: '部分行情暂不可用，板块与成分列表仍按已有数据显示。',
     upDown: '涨/跌',
     lastUpdated: '更新于',
     limitUp: '涨停',

@@ -33,7 +33,12 @@ const INDEX_CONFIG: Record<string, { labelKey: keyof Translation['ashare']; char
 }
 
 function formatPrice(price: number): string {
-  return price.toFixed(2)
+  return Number.isFinite(price) ? price.toFixed(2) : '—'
+}
+
+function formatPct(pct: number): string {
+  if (!Number.isFinite(pct)) return '—'
+  return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`
 }
 
 function formatVolume(vol: number): string {
@@ -155,7 +160,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
           data.indices.map((idx) => {
             const config = INDEX_CONFIG[idx.code]
             if (!config) return null
-            const isUp = idx.changePct >= 0
+            const isUp = Number.isFinite(idx.changePct) && idx.changePct >= 0
             const ChangeIcon = isUp ? TrendUp : TrendDown
 
             return (
@@ -170,8 +175,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
                 <div className={`ashare-index-price ${isUp ? 'up' : 'down'}`}>{formatPrice(idx.price)}</div>
                 <div className={`ashare-index-change ${isUp ? 'up' : 'down'}`}>
                   <ChangeIcon size={12} aria-hidden="true" />
-                  {isUp ? '+' : ''}
-                  {idx.changePct.toFixed(2)}%
+                  {formatPct(idx.changePct)}
                 </div>
                 <div className="ashare-index-vol">{formatVolume(idx.turnover)}</div>
               </a>

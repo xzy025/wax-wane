@@ -3,7 +3,7 @@
 import { createCache } from '../lib/cache'
 import { SINA_HEADERS } from '../lib/emHeaders'
 import {
-  fetchIndexQuotes,
+  fetchIndexQuotesWithFallback,
   fetchQuotesByCodes,
   type IndexQuote,
   type IndexSpec,
@@ -23,10 +23,17 @@ const HK_INDICES: IndexSpec[] = [
   { secid: '1.513050', code: 'HCINT' },
 ]
 
+/** qt.gtimg.cn symbols. HCINT is the A-share 中概互联 ETF, not an HK index. */
+const HK_TENCENT: Record<string, string> = {
+  HSI: 'hkHSI',
+  HSTECH: 'hkHSTECH',
+  HCINT: 'sh513050',
+}
+
 const hkCache = createCache<HKData>({
   name: 'HK',
   ttl: 60_000,
-  fetcher: async () => ({ indices: await fetchIndexQuotes(HK_INDICES) }),
+  fetcher: async () => ({ indices: await fetchIndexQuotesWithFallback(HK_INDICES, HK_TENCENT) }),
 })
 
 export function clearHKCache() {

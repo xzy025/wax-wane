@@ -51,6 +51,11 @@ describe('Sector Inference', () => {
   it('returns 其他 for unknown codes', () => {
     expect(inferSector('999999', 'UnknownStock')).toBe('其他')
   })
+
+  it('does not throw when a trade is missing its code or name', () => {
+    expect(inferSector(undefined, undefined)).toBe('其他')
+    expect(inferSector(null, '宁德时代')).toBe('新能源')
+  })
 })
 
 // Integration tests (require database — skip in CI)

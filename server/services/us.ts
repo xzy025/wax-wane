@@ -2,7 +2,7 @@
 
 import { createCache } from '../lib/cache'
 import {
-  fetchIndexQuotes,
+  fetchIndexQuotesWithFallback,
   fetchQuotesByCodes,
   type IndexQuote,
   type IndexSpec,
@@ -20,10 +20,17 @@ const US_INDICES: IndexSpec[] = [
   { secid: '100.SPX', code: 'SPX' },
 ]
 
+/** qt.gtimg.cn symbols verified against the live book (usINX is the S&P 500). */
+const US_TENCENT: Record<string, string> = {
+  DJI: 'usDJI',
+  IXIC: 'usIXIC',
+  SPX: 'usINX',
+}
+
 const usCache = createCache<USData>({
   name: 'US',
   ttl: 60_000,
-  fetcher: async () => ({ indices: await fetchIndexQuotes(US_INDICES) }),
+  fetcher: async () => ({ indices: await fetchIndexQuotesWithFallback(US_INDICES, US_TENCENT) }),
 })
 
 export function clearUSCache() {

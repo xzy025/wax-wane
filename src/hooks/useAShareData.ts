@@ -158,7 +158,7 @@ export function useAShareData(date: string = getLastTradingDay()): AShareResult 
     setLoading(true)
     ;(async () => {
       try {
-        const res = await fetchWithTimeout('/api/ashare')
+        const res = await fetchWithTimeout('/api/ashare', 15_000)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const result: AShareData = await res.json()
         if (cancelled) return
@@ -197,7 +197,7 @@ export function useAShareData(date: string = getLastTradingDay()): AShareResult 
     try {
       // Clear only the A-share server cache first
       try { await fetch('/api/refresh?market=ashare', { method: 'POST' }) } catch { /* ignore */ }
-      const res = await fetchWithTimeout('/api/ashare')
+      const res = await fetchWithTimeout('/api/ashare', 15_000)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const result: AShareData = await res.json()
 

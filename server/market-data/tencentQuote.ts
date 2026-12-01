@@ -102,9 +102,57 @@ export function parseTencentQuoteText(text: string): TencentSpotQuote[] {
   return out
 }
 
-export async function fetchTencentQuotesBySymbols(symbols: string[]): Promise<TencentSpotQuote[]> {
-  if (symbols.length === 0) return []
-  const quotes: TencentSpotQuote[] = []
+/** HK/US index and peer rows use the same tilde layout, but not the A-share symbol regex. */
+export interface TencentLooseQuote {
+  symbol: string
+  name: string
+  price: number
+  prevClose: number
+  open: number
+  high: number
+  low: number
+  changeAmt: number
+  changePct: number
+}
+
+function numOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/**
+ * Parse qt.gtimg.cn rows whose symbols are not 6-digit A-shares
+ * (`hkHSI`, `usDJI`, `hk01888`, `usGLW`). Field positions match the A-share row:
+ * name, price, previous close, open, change, high, low.
+ */
+export function parseTencentLooseQuotes(text: string): TencentLooseQuote[] {
+  const out: TencentLooseQuote[] = []
+  for (const match of text.matchAll(/v_([A-Za-z0-9.]+)="([^"]*)"/g)) {
+    const parts = match[2].split('~')
+    if (parts.length < 35) continue
+    const price = num(parts[3])
+    const prevClose = num(parts[4])
+    if (!(price > 0)) continue
+    const changeAmt = numOrNull(parts[31])
+    const changePct = numOrNull(parts[32])
+    out.push({
+      symbol: match[1],
+      name: parts[1] ?? '',
+      price,
+      prevClose,
+      open: num(parts[5]),
+      high: num(parts[33]),
+      low: num(parts[34]),
+      changeAmt: changeAmt ?? price - prevClose,
+      changePct: changePct ?? (prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0),
+    })
+  }
+  return out
+}
+
+async function fetchTencentQuoteText(symbols: string[]): Promise<string> {
+  const chunks: string[] = []
   for (let i = 0; i < symbols.length; i += 60) {
     const chunk = symbols.slice(i, i + 60)
     const res = await fetchWithProxy(`https://qt.gtimg.cn/q=${chunk.join(',')}`, {
@@ -112,9 +160,20 @@ export async function fetchTencentQuotesBySymbols(symbols: string[]): Promise<Te
       signal: AbortSignal.timeout(6_000),
     })
     if (!res.ok) throw new Error(`Tencent quote HTTP ${res.status}`)
-    quotes.push(...parseTencentQuoteText(decodeGbk(await res.arrayBuffer())))
+    chunks.push(decodeGbk(await res.arrayBuffer()))
   }
-  return quotes
+  return chunks.join('\n')
+}
+
+export async function fetchTencentQuotesBySymbols(symbols: string[]): Promise<TencentSpotQuote[]> {
+  if (symbols.length === 0) return []
+  return parseTencentQuoteText(await fetchTencentQuoteText(symbols))
+}
+
+export async function fetchTencentLooseQuotes(symbols: string[]): Promise<TencentLooseQuote[]> {
+  const unique = [...new Set(symbols.filter(Boolean))]
+  if (unique.length === 0) return []
+  return parseTencentLooseQuotes(await fetchTencentQuoteText(unique))
 }
 
 export function fetchTencentQuotesByCodes(codes: string[]): Promise<TencentSpotQuote[]> {

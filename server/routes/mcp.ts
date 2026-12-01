@@ -287,8 +287,8 @@ router.post('/api/mcp/graph/sync', async (req, res) => {
     const result = await fullGraphSync(tradeGroups, reviewNotes || {})
     res.json(result)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    res.status(500).json({ error: message })
+    const { describeSyncError } = await import('../graph/graphSync')
+    res.status(500).json({ error: describeSyncError(err) })
   }
 })
 

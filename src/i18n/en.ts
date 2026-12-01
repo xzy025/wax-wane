@@ -263,6 +263,7 @@ export default {
     refresh: 'Refresh',
     loadFail: 'Failed to load sectors (is the local server running?)',
     noData: 'No data',
+    partial: 'Some quotes are unavailable. Sectors and constituents stay listed from the data that arrived.',
     upDown: 'Up/Down',
     lastUpdated: 'Updated',
     limitUp: 'Limit-up',
