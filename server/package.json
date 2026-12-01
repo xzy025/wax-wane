@@ -22,7 +22,8 @@
     "probe:liftban": "tsx scripts/liftBanProbe.ts",
     "probe:holdernum": "tsx scripts/holderNumProbe.ts",
     "backfill:us-daily": "tsx scripts/backfillUsDaily.ts",
-    "refresh:settled": "node node_modules/tsx/dist/cli.mjs scripts/settleReview.ts"
+    "refresh:settled": "node node_modules/tsx/dist/cli.mjs scripts/settleReview.ts",
+    "calendar:refresh": "tsx scripts/refreshTradingCalendar.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

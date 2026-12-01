@@ -9,6 +9,8 @@ import {
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { shanghaiClock } from '../lib/cache'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
+import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { activeTradingCalendar, isTradingDayAt, shanghaiClockAt } from './tradingCalendar'
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
@@ -2013,10 +2015,20 @@ async function fetchLadderMarketProfiles(
   codes: string[],
 ): Promise<Map<string, LadderMarketProfile>> {
   const out = new Map<string, LadderMarketProfile>()
-  const hosts = ['push2.eastmoney.com', 'push2delay.eastmoney.com']
+  const hosts = liveQuoteHosts(['push2.eastmoney.com', 'push2delay.eastmoney.com'])
   const unique = Array.from(new Set(codes.filter((code) => /^\d{6}$/.test(code))))
-  for (let index = 0; index < unique.length; index += 50) {
-    const chunk = unique.slice(index, index + 50)
+  try {
+    const quotes = await fetchTencentQuotesByCodes(unique)
+    for (const quote of quotes) {
+      if (!quote.circulatingMarketCapYuan) continue
+      out.set(quote.code, { circulatingMarketCap: quote.circulatingMarketCapYuan })
+    }
+  } catch {
+    // East Money realtime quote is the fallback for circulating market cap.
+  }
+  const missing = unique.filter((code) => !out.has(code))
+  for (let index = 0; index < missing.length; index += 50) {
+    const chunk = missing.slice(index, index + 50)
     const secids = chunk
       .map((code) => `${code.startsWith('6') ? '1' : '0'}.${code}`)
       .join(',')
@@ -2041,7 +2053,7 @@ async function fetchLadderMarketProfiles(
         }
         if (rows.length > 0) break
       } catch {
-        // Try the delayed quote mirror before degrading this factor.
+        // Try the next realtime quote host before degrading this factor.
       }
     }
   }
@@ -4251,7 +4263,7 @@ async function fetchAuctionMarketList(
   fid: 'f6' | 'f3',
   tradeDate: string,
 ): Promise<AuctionMarketStock[]> {
-  const hosts = ['push2.eastmoney.com', '82.push2.eastmoney.com', 'push2delay.eastmoney.com']
+  const hosts = liveQuoteHosts(['push2.eastmoney.com', '82.push2.eastmoney.com', 'push2delay.eastmoney.com'])
   for (const host of hosts) {
     try {
       const url =

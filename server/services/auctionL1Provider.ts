@@ -106,8 +106,8 @@ export class ShadowPublicProvider implements AuctionMarketDataProvider {
       return 0
     }
     const providers: string[] = []
-    if (this.useSina) providers.push('sina')
     if (this.useTencent) providers.push('tencent')
+    if (this.useSina) providers.push('sina')
     const receivedAt = new Date().toISOString()
     let broadcast = 0
     for (const provider of providers) {

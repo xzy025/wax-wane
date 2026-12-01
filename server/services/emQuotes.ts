@@ -8,6 +8,7 @@
 
 import { emFetch } from '../lib/emFetch'
 import { EM_HEADERS } from '../lib/emHeaders'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 
 export interface IndexQuote {
   code: string
@@ -46,7 +47,9 @@ const ULIST_HOSTS = ['push2.eastmoney.com', 'push2delay.eastmoney.com']
 /** ulist.np/get with host rotation. Throws only after every mirror fails. */
 async function fetchUlistJson(query: string, timeoutMs: number): Promise<unknown> {
   let lastErr: unknown
-  for (const host of ULIST_HOSTS) {
+  const hosts = liveQuoteHosts(ULIST_HOSTS)
+  if (hosts.length === 0) throw new Error('EastMoney live quote hosts unavailable during market hours')
+  for (const host of hosts) {
     try {
       const res = await emFetch(`https://${host}/api/qt/ulist.np/get?${query}`, {
         headers: EM_HEADERS,

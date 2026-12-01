@@ -1,6 +1,7 @@
 import { CLIST_FS } from '../config/market'
 import { isTradingDayAt } from './tradingCalendar'
 import { emFetch } from '../lib/emFetch'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { EM_HEADERS } from '../lib/emHeaders'
 import { todayShanghai } from '../lib/time'
 import { fetchTradingDates } from './moneyflow'
@@ -125,7 +126,7 @@ function parseFullMarketRow(row: Record<string, unknown>, tradeDate: string): Fu
 }
 
 async function fetchFullMarketLiquidity(tradeDate: string): Promise<FullMarketCapture> {
-  const hosts = ['push2.eastmoney.com', '82.push2.eastmoney.com', 'push2delay.eastmoney.com']
+  const hosts = liveQuoteHosts(['push2.eastmoney.com', '82.push2.eastmoney.com', 'push2delay.eastmoney.com'])
   const pageSize = 100
   const warnings: string[] = []
   const fetchPage = async (page: number): Promise<{ rows: Record<string, unknown>[]; total: number }> => {

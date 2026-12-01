@@ -20,6 +20,7 @@ import hithinkResearchRoutes from './routes/hithinkResearch'
 // MCP 候选集影子面板：挂在公开注册链上，不依赖私有战法层是否安装。
 import mcpUniverseRoutes from './routes/mcpUniverse'
 import { startSchedulerCoordinator } from './services/schedulerCoordinator'
+import { refreshOfficialTradingCalendar } from './services/exchangeCalendar'
 import { loadStrategy, logStrategyStatus } from './strategy/loader'
 import { resolveBindHost } from './http/bind'
 import { createApiGuard, resolveApiAuth } from './http/apiGuard'
@@ -132,6 +133,16 @@ async function startServer() {
     console.warn('[Server] PostgreSQL not available, running in limited mode')
     console.warn('[Server] Agent chat API will work, but database features are disabled')
   }
+
+  void refreshOfficialTradingCalendar().then((calendar) => {
+    if (calendar) {
+      console.log(`[Calendar] ${calendar.source} ${calendar.coverageFrom}..${calendar.coverageTo} (${calendar.tradingDates.length} trading days)`)
+    } else {
+      console.warn('[Calendar] official calendar unavailable; using cache, file, or weekdays')
+    }
+  }).catch((error) => {
+    console.warn('[Calendar] refresh failed:', error instanceof Error ? error.message : error)
+  })
 
   app.listen(PORT, bindHost, () => {
     const protocol = process.env.LLM_API_URL ? getProtocol(process.env.LLM_API_URL) : 'unknown'

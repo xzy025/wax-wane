@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { todayShanghai } from '../lib/time'
+import { officialTradingCalendarSnapshot, type OfficialCalendarFile } from './exchangeCalendar'
 
 export interface ShanghaiClockAt {
   day: number
@@ -89,17 +90,37 @@ function loadConfiguredCalendar(): TradingCalendar | null {
   }
 }
 
-function defaultCalendar(): TradingCalendar {
-  const configured = loadConfiguredCalendar()
-  if (configured) return configured
+function weekdayCalendar(source: string): TradingCalendar {
   const holidays = configuredHolidaySet()
   return {
-    source: holidays.size ? 'env-holidays' : 'weekdays-only',
+    source,
     isTradingDay(tradeDate: string): boolean {
       const day = new Date(tradeDate + 'T00:00:00Z').getUTCDay()
       return day !== 0 && day !== 6 && !holidays.has(tradeDate)
     },
   }
+}
+
+function calendarFromOfficial(snapshot: OfficialCalendarFile): TradingCalendar {
+  const trading = new Set(snapshot.tradingDates)
+  const known = new Set(snapshot.knownDates)
+  const weekday = weekdayCalendar(snapshot.source)
+  return {
+    source: snapshot.source,
+    version: snapshot.version,
+    isTradingDay(tradeDate: string): boolean {
+      if (known.has(tradeDate)) return trading.has(tradeDate)
+      return weekday.isTradingDay(tradeDate)
+    },
+  }
+}
+
+function defaultCalendar(): TradingCalendar {
+  const official = officialTradingCalendarSnapshot()
+  if (official) return calendarFromOfficial(official)
+  const configured = loadConfiguredCalendar()
+  if (configured) return configured
+  return weekdayCalendar(configuredHolidaySet().size ? 'env-holidays' : 'weekdays-only')
 }
 
 function validCalendarDate(value: string): boolean {
