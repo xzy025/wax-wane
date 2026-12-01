@@ -7,6 +7,7 @@ import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { createCache, sessionTtl } from '../lib/cache'
 import { createComponentQuality, type DataComponentQuality } from '../market-data/dataQuality'
 import { fetchThsWebHotList, type ThsWebHotListResult } from '../market-data/providers/ths/web'
+import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
 
 export interface HotStock {
@@ -52,7 +53,33 @@ export function clearHotListCache() {
 
 // ── 东方财富 热搜榜 ─────────────────────────────────────
 
-async function fetchEastMoneyHot(): Promise<HotStock[]> {
+export interface HotNameQuote {
+  code: string
+  name: string
+  changePct: number
+}
+
+/** Fill codes-only rows from a quote source. Existing names and changes stay. */
+export function mergeHotNames(stocks: HotStock[], quotes: HotNameQuote[]): HotStock[] {
+  const byCode = new Map(quotes.filter((quote) => quote.code).map((quote) => [quote.code, quote]))
+  return stocks.map((stock) => {
+    const quote = byCode.get(stock.code)
+    if (!quote) return stock
+    const missingName = !stock.name || stock.name === stock.code
+    return {
+      ...stock,
+      name: missingName && quote.name ? quote.name : stock.name,
+      changePct: stock.changePct == null ? quote.changePct : stock.changePct,
+    }
+  })
+}
+
+interface EastMoneyHotResult {
+  stocks: HotStock[]
+  detail: 'eastmoney' | 'tencent' | 'missing'
+}
+
+async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
   try {
     // Step 1: Get hot stock codes
     const url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
@@ -83,7 +110,7 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
 
     const detailMap = await fetchEastMoneyDetail(secids)
 
-    return json.data.map((d: any, i: number) => {
+    let stocks: HotStock[] = json.data.map((d: any, i: number) => {
       const code = d.sc?.replace(/^(sh|sz)/i, '') ?? ''
       const detail = detailMap[code]
       return {
@@ -94,6 +121,21 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
         tags: [],
       }
     })
+    const detailComplete = stocks.every((stock) => stock.name && stock.name !== stock.code && stock.changePct != null)
+    if (detailComplete) return { stocks, detail: 'eastmoney' }
+    try {
+      const quotes = await fetchTencentQuotesByCodes(stocks.map((stock) => stock.code))
+      stocks = mergeHotNames(stocks, quotes.map((quote) => ({
+        code: quote.code,
+        name: quote.name,
+        changePct: quote.changePct,
+      })))
+      const stillMissing = stocks.some((stock) => !stock.name || stock.name === stock.code)
+      return { stocks, detail: stillMissing ? 'missing' : 'tencent' }
+    } catch (err) {
+      console.warn('[HotList] Tencent name fallback failed:', err instanceof Error ? err.message : err)
+      return { stocks, detail: 'missing' }
+    }
   } catch (err) {
     console.warn('[HotList] EastMoney hot search failed:', err instanceof Error ? err.message : err)
     throw err
@@ -168,9 +210,21 @@ async function fetchHotListFresh(): Promise<HotListData> {
     result.status === 'rejected'
       ? result.reason instanceof Error ? result.reason.message : String(result.reason)
       : fallback
+  const emDetail = eastmoney.status === 'fulfilled' ? eastmoney.value.detail : null
+  const emNameWarning = emDetail === 'tencent'
+    ? 'East Money quote detail unavailable; names from Tencent'
+    : emDetail === 'missing'
+      ? 'East Money quote detail unavailable'
+      : ''
   const sourceStatus = {
     eastmoney: eastmoney.status === 'fulfilled'
-      ? createComponentQuality('eastmoney', { source: 'eastmoney', status: 'full', asOf, receivedAt })
+      ? createComponentQuality('eastmoney', {
+        source: emDetail === 'tencent' ? 'eastmoney+tencent' : 'eastmoney',
+        status: emDetail === 'eastmoney' ? 'full' : 'degraded',
+        asOf,
+        receivedAt,
+        ...(emNameWarning ? { warnings: [emNameWarning], missingReasons: [emNameWarning] } : {}),
+      })
       : createComponentQuality('eastmoney', {
         source: 'eastmoney', status: 'unavailable', asOf, receivedAt,
         warnings: [failure(eastmoney, 'EastMoney unavailable')],
@@ -198,7 +252,7 @@ async function fetchHotListFresh(): Promise<HotListData> {
         missingReasons: [failure(dragonTiger, 'Dragon tiger unavailable')],
       }),
   }
-  const emData = eastmoney.status === 'fulfilled' ? eastmoney.value : []
+  const emData = eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
   const thsData: HotStock[] = ths.status === 'fulfilled' ? ths.value.data : []
   const dtData = dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
 

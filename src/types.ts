@@ -235,6 +235,7 @@ export interface Translation {
     refresh: string
     loadFail: string
     noData: string
+    partial: string
     upDown: string
     lastUpdated: string
     limitUp: string

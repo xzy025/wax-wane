@@ -1,8 +1,9 @@
 // 板块对比数据：读注册表 → 批量取成分股实时行情 + 涨停池 + 海外龙头行情 → 回填 + 算 summary。
 import { createCache, sessionTtl } from '../lib/cache'
-import { fetchThemeQuotes, toSecids } from './emQuotes'
-import { fetchAShareData } from './ashare'
-import { THEMES, type PeerMarket } from '../config/themes'
+import { fetchTencentLooseQuotes, fetchTencentQuotesByCodes, type TencentSpotQuote } from '../market-data/tencentQuote'
+import { fetchThemeQuotes, toSecids, type ThemeQuote } from './emQuotes'
+import { fetchLimitUpStocksForDisplay } from './ashare'
+import { THEMES, type OverseasPeer, type PeerMarket } from '../config/themes'
 
 export interface ThemeRow {
   code: string
@@ -51,6 +52,14 @@ export interface ThemeBlock {
   summary: ThemeSummary
   constituents: ThemeRow[]
   peers: PeerRow[]
+}
+
+export type ThemeQuoteStatus = 'full' | 'degraded' | 'unavailable'
+
+export interface ThemesPayload {
+  themes: ThemeBlock[]
+  /** Constituent/peer quotes can fail without removing the configured boards. */
+  quoteStatus: ThemeQuoteStatus
 }
 
 const themesCache = createCache<ThemeBlock[]>({
@@ -118,70 +127,139 @@ function normCode(s: string): string {
   return /^\d+$/.test(s) ? String(Number(s)) : s.trim().toUpperCase()
 }
 
-async function fetchThemesFresh(): Promise<ThemeBlock[]> {
-  // De-dupe codes across themes; one batch quote call serves everything.
-  const allCodes = Array.from(new Set(THEMES.flatMap((t) => t.constituents.map((c) => c.code))))
-  const secids = allCodes.flatMap(toSecids)
-  // Overseas peers (US/HK reachable via EM; KR/JP/TW yield no secid → reference-only).
-  const allPeers = THEMES.flatMap((t) => t.peers ?? [])
-  const peerSecids = Array.from(new Set(allPeers.flatMap((p) => peerSecid(p.market, p.code))))
+function themeQuoteFromTencent(quote: TencentSpotQuote): ThemeQuote | null {
+  if (!(quote.price > 0)) return null
+  return {
+    code: quote.code,
+    name: quote.name,
+    price: quote.price,
+    changePct: quote.changePct,
+    pe: quote.pe,
+    pb: null,
+    marketCap: quote.marketCapYuan ?? 0,
+    chg60: null,
+    chgYtd: null,
+  }
+}
 
-  // Constituent quotes, limit-up pool, and peer quotes run in parallel. Every fetch
-  // is wrapped in .catch so a single upstream outage (e.g. EastMoney unreachable)
-  // degrades that slice gracefully instead of 500-ing the whole 板块 tab.
-  const [quotes, ashare, peerQuotes] = await Promise.all([
-    fetchThemeQuotes(secids).catch((e) => {
-      console.warn('[Themes] constituent quotes unavailable:', e)
-      return []
-    }),
-    fetchAShareData().catch((e) => {
-      console.warn('[Themes] limit pool unavailable:', e)
-      return null
-    }),
-    peerSecids.length
-      ? fetchThemeQuotes(peerSecids).catch((e) => {
-          console.warn('[Themes] peer quotes unavailable:', e)
-          return []
-        })
-      : Promise.resolve([]),
-  ])
-  const byCode = new Map(quotes.map((q) => [q.code, q]))
-  // Limit-pool codes are bare 6-digit strings, same format as constituent codes.
-  const limitMap = new Map((ashare?.limitUpStocks ?? []).map((s) => [s.code, s]))
-  const peerByCode = new Map(peerQuotes.map((q) => [normCode(q.code), q]))
+/** US and HK peers have a Tencent symbol. JP/KR/TW stay reference-only. */
+function peerTencentSymbol(peer: OverseasPeer): string | null {
+  const code = peer.code.trim().toUpperCase()
+  if (!code) return null
+  if (peer.market === 'US') return `us${code}`
+  if (peer.market === 'HK') return `hk${code.padStart(5, '0')}`
+  return null
+}
+
+async function fetchConstituentQuotes(codes: string[]): Promise<ThemeQuote[]> {
+  const byCode = new Map<string, ThemeQuote>()
+  try {
+    for (const quote of await fetchThemeQuotes(codes.flatMap(toSecids))) {
+      if (quote.price > 0) byCode.set(quote.code, quote)
+    }
+  } catch (err) {
+    console.warn('[Themes] constituent quotes unavailable:', err instanceof Error ? err.message : err)
+  }
+  const missing = codes.filter((code) => !byCode.has(code))
+  if (missing.length === 0) return [...byCode.values()]
+  try {
+    for (const quote of await fetchTencentQuotesByCodes(missing)) {
+      const mapped = themeQuoteFromTencent(quote)
+      if (mapped) byCode.set(mapped.code, mapped)
+    }
+  } catch (err) {
+    console.warn('[Themes] Tencent constituent quotes unavailable:', err instanceof Error ? err.message : err)
+  }
+  return [...byCode.values()]
+}
+
+async function fetchPeerQuotes(peers: OverseasPeer[]): Promise<ThemeQuote[]> {
+  const byCode = new Map<string, ThemeQuote>()
+  const secids = Array.from(new Set(peers.flatMap((peer) => peerSecid(peer.market, peer.code))))
+  if (secids.length > 0) {
+    try {
+      for (const quote of await fetchThemeQuotes(secids)) {
+        if (quote.price > 0) byCode.set(normCode(quote.code), quote)
+      }
+    } catch (err) {
+      console.warn('[Themes] peer quotes unavailable:', err instanceof Error ? err.message : err)
+    }
+  }
+  const missing = peers.filter((peer) => !byCode.has(normCode(peer.code)) && peerTencentSymbol(peer))
+  if (missing.length === 0) return [...byCode.values()]
+  try {
+    const wanted = missing.flatMap((peer) => {
+      const symbol = peerTencentSymbol(peer)
+      return symbol ? [{ peer, symbol }] : []
+    })
+    const quotes = await fetchTencentLooseQuotes(wanted.map((item) => item.symbol))
+    const bySymbol = new Map(quotes.map((quote) => [quote.symbol, quote]))
+    for (const { peer, symbol } of wanted) {
+      const quote = bySymbol.get(symbol)
+      if (!quote || !(quote.price > 0)) continue
+      byCode.set(normCode(peer.code), {
+        code: peer.code,
+        name: quote.name || peer.name,
+        price: quote.price,
+        changePct: quote.changePct,
+        pe: null,
+        pb: null,
+        marketCap: 0,
+        chg60: null,
+        chgYtd: null,
+      })
+    }
+  } catch (err) {
+    console.warn('[Themes] Tencent peer quotes unavailable:', err instanceof Error ? err.message : err)
+  }
+  return [...byCode.values()]
+}
+
+/**
+ * Build the board list from the registry. Missing quotes leave `found: false`
+ * and do not drop the board.
+ */
+export function buildThemeBlocks(
+  quotes: ThemeQuote[],
+  limitUp: Array<{ code: string; consecutiveDays: number }> | null,
+  peerQuotes: ThemeQuote[],
+): ThemeBlock[] {
+  const byCode = new Map(quotes.filter((quote) => quote.price > 0).map((quote) => [quote.code, quote]))
+  const limitMap = new Map((limitUp ?? []).map((stock) => [stock.code, stock]))
+  const peerByCode = new Map(peerQuotes.filter((quote) => quote.price > 0).map((quote) => [normCode(quote.code), quote]))
 
   return THEMES.map((theme) => {
-    const constituents: ThemeRow[] = theme.constituents.map((c) => {
-      const q = byCode.get(c.code)
-      const lu = limitMap.get(c.code)
+    const constituents: ThemeRow[] = theme.constituents.map((constituent) => {
+      const quote = byCode.get(constituent.code)
+      const limit = limitMap.get(constituent.code)
       return {
-        code: c.code,
-        name: q?.name || c.code,
-        label: c.label,
-        price: q?.price ?? 0,
-        changePct: q?.changePct ?? 0,
-        pe: q?.pe ?? null,
-        pb: q?.pb ?? null,
-        marketCap: q?.marketCap ?? 0,
-        chg60: q?.chg60 ?? null,
-        chgYtd: q?.chgYtd ?? null,
-        found: !!q,
-        limitUp: !!lu,
-        boards: lu ? Math.max(1, lu.consecutiveDays) : 0,
+        code: constituent.code,
+        name: quote?.name || constituent.code,
+        label: constituent.label,
+        price: quote?.price ?? 0,
+        changePct: quote?.changePct ?? 0,
+        pe: quote?.pe ?? null,
+        pb: quote?.pb ?? null,
+        marketCap: quote?.marketCap ?? 0,
+        chg60: quote?.chg60 ?? null,
+        chgYtd: quote?.chgYtd ?? null,
+        found: !!quote,
+        limitUp: !!limit,
+        boards: limit ? Math.max(1, limit.consecutiveDays) : 0,
       }
     })
 
-    const peers: PeerRow[] = (theme.peers ?? []).map((p) => {
-      const q = peerByCode.get(normCode(p.code))
+    const peers: PeerRow[] = (theme.peers ?? []).map((peer) => {
+      const quote = peerByCode.get(normCode(peer.code))
       return {
-        market: p.market,
-        code: p.code,
-        name: p.name,
-        nameEn: p.nameEn,
-        label: p.label,
-        price: q?.price ?? 0,
-        changePct: q?.changePct ?? 0,
-        found: !!q,
+        market: peer.market,
+        code: peer.code,
+        name: peer.name,
+        nameEn: peer.nameEn,
+        label: peer.label,
+        price: quote?.price ?? 0,
+        changePct: quote?.changePct ?? 0,
+        found: !!quote,
       }
     })
 
@@ -195,4 +273,27 @@ async function fetchThemesFresh(): Promise<ThemeBlock[]> {
       peers,
     }
   })
+}
+
+/** Full only when every configured constituent and peer quote arrived. */
+export function themeQuoteStatus(blocks: ThemeBlock[]): ThemeQuoteStatus {
+  const constituents = blocks.flatMap((block) => block.constituents)
+  const peers = blocks.flatMap((block) => block.peers)
+  const constituentFound = constituents.filter((row) => row.found).length
+  if (constituents.length === 0 || constituentFound === 0) return 'unavailable'
+  if (constituentFound < constituents.length || peers.some((peer) => !peer.found)) return 'degraded'
+  return 'full'
+}
+
+async function fetchThemesFresh(): Promise<ThemeBlock[]> {
+  // The board list does not wait on the full A-share bundle (volume history,
+  // breadth, promotion). A peer-quote or limit-pool failure leaves the boards.
+  const codes = Array.from(new Set(THEMES.flatMap((theme) => theme.constituents.map((constituent) => constituent.code))))
+  const peers = THEMES.flatMap((theme) => theme.peers ?? [])
+  const [quotes, limitUp, peerQuotes] = await Promise.all([
+    fetchConstituentQuotes(codes),
+    fetchLimitUpStocksForDisplay(),
+    fetchPeerQuotes(peers),
+  ])
+  return buildThemeBlocks(quotes, limitUp, peerQuotes)
 }

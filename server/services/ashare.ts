@@ -1,6 +1,7 @@
 // A-share market data. Ordinary quotes and K-lines prefer Tencent, then Sina.
 // East Money stays the source for limit-up pools and other datasets only it publishes.
 
+import { withDeadline } from '../lib/deadline'
 import { EM_HEADERS, SINA_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { fetchWithProxy } from '../lib/llm'
@@ -273,7 +274,9 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
     if (indices.length > 0) {
       let breadth: { advance: number; decline: number; flat: number } | null = null
       try {
-        breadth = await fetchEastMoneyBreadth()
+        // Breadth is optional. A hung East Money ulist must not hide index quotes
+        // that Tencent already returned.
+        breadth = await withDeadline(fetchEastMoneyBreadth(), 3_000, 'A-share breadth')
       } catch {
         breadth = null
       }
@@ -573,11 +576,15 @@ function errorMessage(error: unknown): string {
 
 async function fetchLimitPoolWithFallback(direction: 'up' | 'down'): Promise<SourcedLimitPool> {
   try {
-    return { data: await fetchLimitPool(direction), source: 'eastmoney', warnings: [] }
+    return {
+      data: await withDeadline(fetchLimitPool(direction), 4_000, `East Money limit-${direction}`),
+      source: 'eastmoney',
+      warnings: [],
+    }
   } catch (eastMoneyError) {
     try {
       return {
-        data: await fetchSinaLimitPool(direction),
+        data: await withDeadline(fetchSinaLimitPool(direction), 4_000, `Sina limit-${direction}`),
         source: 'sina',
         warnings: [`East Money limit-${direction} unavailable: ${errorMessage(eastMoneyError)}`],
       }
@@ -587,6 +594,17 @@ async function fetchLimitPoolWithFallback(direction: 'up' | 'down'): Promise<Sou
         { cause: sinaError },
       )
     }
+  }
+}
+
+/** Limit-up names for surfaces that must not wait on the full A-share bundle. */
+export async function fetchLimitUpStocksForDisplay(): Promise<LimitStock[] | null> {
+  try {
+    const pool = await withDeadline(fetchLimitPoolWithFallback('up'), 5_000, 'display limit-up')
+    return pool.data.stocks
+  } catch (err) {
+    console.warn('[AShare] limit-up pool unavailable:', err instanceof Error ? err.message : err)
+    return null
   }
 }
 
@@ -1629,8 +1647,14 @@ interface VolumeHistoryResult {
 async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
   let eastMoneyError = ''
   // Try East Money kline API first (sum SH + SZ for the two-market total).
+  // push2his can hang; give up this leg quickly so Sina still runs inside the
+  // page's request budget. push2delay stays unused during the session.
   try {
-    const maps = await Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s)))
+    const maps = await withDeadline(
+      Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s))),
+      3_500,
+      'East Money volume',
+    )
     const merged = mergeKlineMaps(maps)
     if (merged.length > 0) {
       console.log('[Volume] East Money kline: merged', merged.length, 'days across', maps.length, 'markets')
@@ -1644,7 +1668,11 @@ async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
   // Fallback: Sina API (no turnover field, estimated from volume × avg price).
   try {
     console.log('[Volume] Trying Sina fallback...')
-    const maps = await Promise.all(VOLUME_MARKETS_SINA.map((s) => fetchSinaKline(s)))
+    const maps = await withDeadline(
+      Promise.all(VOLUME_MARKETS_SINA.map((s) => fetchSinaKline(s))),
+      3_500,
+      'Sina volume',
+    )
     const merged = mergeKlineMaps(maps)
     if (merged.length === 0) throw new Error('Sina kline payload empty')
     console.log('[Volume] Sina fallback: merged', merged.length, 'days across', maps.length, 'markets')
@@ -1679,7 +1707,8 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
     fetchIndicesAndBreadth(),
     fetchLimitPoolWithFallback('up'),
     fetchLimitPoolWithFallback('down'),
-    fetchPromotionRate(),
+    // Yesterday's pool is a side stat. Do not let it hold the index quotes.
+    withDeadline(fetchPromotionRate(), 6_000, 'promotion'),
     fetchVolumeHistory(),
   ])
 

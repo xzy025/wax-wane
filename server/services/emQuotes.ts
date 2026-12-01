@@ -9,6 +9,7 @@
 import { emFetch } from '../lib/emFetch'
 import { EM_HEADERS } from '../lib/emHeaders'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
+import { fetchTencentLooseQuotes, type TencentLooseQuote } from '../market-data/tencentQuote'
 
 export interface IndexQuote {
   code: string
@@ -121,6 +122,81 @@ export interface IndexSpec {
   secid: string
   /** Stable key the frontend INDEX_CONFIG / i18n use (e.g. 'DJI', 'HCINT'). */
   code: string
+}
+
+/** Prefer an East Money row, then a Tencent row, in spec order. */
+export function mergeIndexQuotes(specs: IndexSpec[], primary: IndexQuote[], fallback: IndexQuote[]): IndexQuote[] {
+  const byCode = new Map<string, IndexQuote>()
+  for (const quote of fallback) byCode.set(quote.code, quote)
+  for (const quote of primary) byCode.set(quote.code, quote)
+  return specs.flatMap((spec) => {
+    const quote = byCode.get(spec.code)
+    return quote ? [quote] : []
+  })
+}
+
+/**
+ * Map a loose Tencent row onto a banner key.
+ * These rows do not publish the A-share turnover field, so volume and turnover
+ * stay 0. Banner cards do not display them.
+ */
+export function indexQuotesFromLoose(
+  specs: Array<{ code: string; symbol: string }>,
+  quotes: TencentLooseQuote[],
+): IndexQuote[] {
+  const bySymbol = new Map(quotes.map((quote) => [quote.symbol, quote]))
+  const out: IndexQuote[] = []
+  for (const spec of specs) {
+    const quote = bySymbol.get(spec.symbol)
+    if (!quote || !(quote.price > 0)) continue
+    out.push({
+      code: spec.code,
+      name: quote.name,
+      price: quote.price,
+      changePct: quote.changePct,
+      changeAmt: quote.changeAmt,
+      volume: 0,
+      turnover: 0,
+      high: quote.high,
+      low: quote.low,
+      open: quote.open,
+      prevClose: quote.prevClose,
+    })
+  }
+  return out
+}
+
+/**
+ * East Money ulist first. When that host fails or omits a symbol, fill the gap
+ * from Tencent. Throws only when neither source produced a quote.
+ */
+export async function fetchIndexQuotesWithFallback(
+  specs: IndexSpec[],
+  tencentSymbols: Record<string, string>,
+): Promise<IndexQuote[]> {
+  let primary: IndexQuote[] = []
+  try {
+    primary = await fetchIndexQuotes(specs)
+  } catch (err) {
+    console.warn('[Quotes] East Money index list unavailable:', err instanceof Error ? err.message : err)
+  }
+  const have = new Set(primary.map((quote) => quote.code))
+  const missing = specs.filter((spec) => !have.has(spec.code) && tencentSymbols[spec.code])
+  let fallback: IndexQuote[] = []
+  if (missing.length > 0) {
+    try {
+      const quotes = await fetchTencentLooseQuotes(missing.map((spec) => tencentSymbols[spec.code]))
+      fallback = indexQuotesFromLoose(
+        missing.map((spec) => ({ code: spec.code, symbol: tencentSymbols[spec.code] })),
+        quotes,
+      )
+    } catch (err) {
+      console.warn('[Quotes] Tencent index fallback unavailable:', err instanceof Error ? err.message : err)
+    }
+  }
+  const merged = mergeIndexQuotes(specs, primary, fallback)
+  if (merged.length === 0) throw new Error('Index quotes unavailable')
+  return merged
 }
 
 /** Fetch a fixed set of indices, remapping EastMoney codes to stable keys. */

@@ -352,33 +352,63 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
 
 // ── 上游抓取 ─────────────────────────────────────────────
 
-/** 东财龙虎榜主报表：给定日期取当日全部；缺省取最近交易日（响应里 max TRADE_DATE）。 */
-async function fetchMainReport(date?: string): Promise<{ tradeDate: string; rows: RawLhbRow[] }> {
+/** Same report, existing East Money hosts. HTTPS datacenter-web first; the old plain-HTTP URL last. */
+const LHB_MAIN_BASES = [
+  'https://datacenter-web.eastmoney.com/api/data/v1/get',
+  'https://datacenter.eastmoney.com/securities/api/data/v1/get',
+  'http://datacenter-web.eastmoney.com/api/data/v1/get',
+] as const
+
+/** 东财龙虎榜主报表 URL。一个主机 HTTP 500 时换已在仓库里使用的另一个主机。 */
+export function lhbMainReportUrls(date?: string): string[] {
   const cols =
     'SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,BILLBOARD_BUY_AMT,BILLBOARD_SELL_AMT,BILLBOARD_NET_AMT,EXPLANATION'
   const filter = date ? `&filter=(TRADE_DATE='${date}')` : ''
-  const url =
-    `http://datacenter-web.eastmoney.com/api/data/v1/get?sortColumns=TRADE_DATE,BILLBOARD_NET_AMT&sortTypes=-1,-1&pageSize=1000&pageNumber=1` +
+  const query =
+    `sortColumns=TRADE_DATE,BILLBOARD_NET_AMT&sortTypes=-1,-1&pageSize=1000&pageNumber=1` +
     `&reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=${cols}&source=WEB&client=WEB${filter}`
-  const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
-  if (!res.ok) throw new Error(`EastMoney LHB HTTP ${res.status}`)
-  const json = (await res.json()) as any
-  const data: any[] = json.result?.data ?? []
+  return LHB_MAIN_BASES.map((base) => `${base}?${query}`)
+}
+
+function parseMainReport(date: string | undefined, data: Array<Record<string, unknown>>): { tradeDate: string; rows: RawLhbRow[] } {
   if (!data.length) return { tradeDate: date ?? shanghaiDateStr(), rows: [] }
   // 缺省时只保留最近交易日（响应已按日期降序，首行即最近日）。
   const tradeDate = String(data[0].TRADE_DATE).slice(0, 10)
   const dayData = date ? data : data.filter((d) => String(d.TRADE_DATE).slice(0, 10) === tradeDate)
   const rows: RawLhbRow[] = dayData.map((d) => ({
-    code: d.SECURITY_CODE,
-    name: d.SECURITY_NAME_ABBR,
+    code: String(d.SECURITY_CODE ?? ''),
+    name: String(d.SECURITY_NAME_ABBR ?? ''),
     close: Number(d.CLOSE_PRICE) || 0,
     changePct: Number(d.CHANGE_RATE) || 0,
     buyAmt: Number(d.BILLBOARD_BUY_AMT) || 0,
     sellAmt: Number(d.BILLBOARD_SELL_AMT) || 0,
     netAmt: Number(d.BILLBOARD_NET_AMT) || 0,
-    reason: d.EXPLANATION ?? '',
+    reason: String(d.EXPLANATION ?? ''),
   }))
   return { tradeDate, rows }
+}
+
+/** 东财龙虎榜主报表：给定日期取当日全部；缺省取最近交易日（响应里 max TRADE_DATE）。 */
+async function fetchMainReport(date?: string): Promise<{ tradeDate: string; rows: RawLhbRow[] }> {
+  let lastErr: unknown
+  for (const url of lhbMainReportUrls(date)) {
+    try {
+      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
+      if (!res.ok) {
+        lastErr = new Error(`EastMoney LHB HTTP ${res.status}`)
+        continue
+      }
+      const json = (await res.json()) as any
+      if (!Array.isArray(json?.result?.data)) {
+        lastErr = new Error('EastMoney LHB payload missing data')
+        continue
+      }
+      return parseMainReport(date, json.result.data as Array<Record<string, unknown>>)
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('EastMoney LHB unreachable')
 }
 
 /** 营业部明细原始行（买/卖）：一次取当日全市场。供单日分组 + 多日窗口累计复用。 */

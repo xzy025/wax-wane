@@ -56,7 +56,7 @@ function peerHref(p: PeerRow): string | null {
 }
 
 export default function ThemesView({ t, language }: ThemesViewProps) {
-  const { themes, loading, error, lastUpdated, refresh } = useThemes()
+  const { themes, quoteStatus, loading, error, lastUpdated, refresh } = useThemes()
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   // Themes ranked by today's average change (strongest first).
@@ -102,8 +102,8 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
           <p>{t.themes.heatDesc}</p>
         </div>
         <div className="tab-view-stats" aria-label={language === 'en' ? 'Sector coverage' : '板块覆盖'}>
-          <span><strong>{ranked.length}</strong>{language === 'en' ? ' sectors' : ' 个板块'}</span>
-          <span><strong>{selected?.constituents.length ?? 0}</strong>{language === 'en' ? ' names' : ' 只成分股'}</span>
+          <span><strong>{themes ? ranked.length : '—'}</strong>{language === 'en' ? ' sectors' : ' 个板块'}</span>
+          <span><strong>{themes ? (selected?.constituents.length ?? 0) : '—'}</strong>{language === 'en' ? ' names' : ' 只成分股'}</span>
         </div>
       </div>
       <div className="panel-title themes-toolbar">
@@ -124,6 +124,7 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
         </button>
       </div>
       {error && !themes && <div className="alert-item danger">{t.themes.loadFail}</div>}
+      {themes && quoteStatus && quoteStatus !== 'full' && <p className="muted-line">{t.themes.partial}</p>}
       {!themes && loading && <div className="themes-desc">…</div>}
 
       {/* Heat ranking */}
@@ -138,7 +139,9 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
               onClick={() => setSelectedId(thm.id)}
             >
               <span className="theme-name">{themeName(thm)}</span>
-              <span className={`theme-avg ${colorClass(s.avgChangePct)}`}>{fmtPct(s.avgChangePct)}</span>
+              <span className={`theme-avg ${s.count === 0 ? '' : colorClass(s.avgChangePct)}`}>
+                {s.count === 0 ? '—' : fmtPct(s.avgChangePct)}
+              </span>
               <span className="theme-sub">
                 {t.themes.upDown} {s.upCount}/{s.downCount}
                 {s.leader && (
@@ -183,7 +186,7 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
           {th('ytd', c.ytd)}
           <span>{c.tag}</span>
         </div>
-        {rows.length === 0 && (
+        {themes && rows.length === 0 && (
           <div className="table-empty-row" role="status">
             <span className="table-empty-icon"><ChartBar size={18} aria-hidden="true" /></span>
             <span>
@@ -211,9 +214,9 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
               </a>
               <small>{r.code}</small>
             </span>
-            <span className="mono">{fmtNum(r.price)}</span>
-            <span className={colorClass(r.changePct)}>
-              {fmtPct(r.changePct)}
+            <span className="mono">{r.found ? fmtNum(r.price) : '—'}</span>
+            <span className={colorClass(r.found ? r.changePct : null)}>
+              {r.found ? fmtPct(r.changePct) : '—'}
               {r.limitUp && (
                 <span className="theme-limit-badge">
                   {t.themes.limitUp}

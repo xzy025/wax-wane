@@ -52,8 +52,11 @@ export interface ThemeBlock {
   peers: PeerRow[]
 }
 
+export type ThemeQuoteStatus = 'full' | 'degraded' | 'unavailable'
+
 export interface ThemesResult {
   themes: ThemeBlock[] | null
+  quoteStatus: ThemeQuoteStatus | null
   loading: boolean
   error: string | null
   lastUpdated: Date | null
@@ -67,6 +70,7 @@ export interface ThemesResult {
  */
 export function useThemes(): ThemesResult {
   const [themes, setThemes] = useState<ThemeBlock[] | null>(null)
+  const [quoteStatus, setQuoteStatus] = useState<ThemeQuoteStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
@@ -76,10 +80,15 @@ export function useThemes(): ThemesResult {
     if (clearServerCache) {
       await fetch('/api/refresh?market=themes', { method: 'POST' }).catch(() => {})
     }
-    const res = await fetchWithTimeout('/api/themes')
+    const res = await fetchWithTimeout('/api/themes', 15_000)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const json = (await res.json()) as { themes?: ThemeBlock[] }
-    setThemes(json.themes ?? [])
+    const json = (await res.json()) as { themes?: ThemeBlock[]; quoteStatus?: ThemeQuoteStatus }
+    if (!Array.isArray(json.themes)) throw new Error('themes payload missing')
+    setThemes(json.themes)
+    const derived: ThemeQuoteStatus = json.themes.some((theme) => theme.constituents.some((row) => row.found))
+      ? 'degraded'
+      : 'unavailable'
+    setQuoteStatus(json.quoteStatus ?? derived)
     setLastUpdated(new Date())
     setError(null)
   }, [])
@@ -122,5 +131,5 @@ export function useThemes(): ThemesResult {
     }
   }, [load])
 
-  return { themes, loading, error, lastUpdated, refresh }
+  return { themes, quoteStatus, loading, error, lastUpdated, refresh }
 }
