@@ -32,6 +32,7 @@ import {
   type KplRealtimeStock,
 } from './kaipanlaLadder'
 import { isLimitUpDay } from '../market-rules/limitDay'
+import { gapNearUpperLimit, isOneWordLimitUpQuote } from '../market-rules/limitTags'
 import { buildLhbIndex, type LhbDay } from './lhbHistory'
 import { fetchHotList, type HotListData } from './hotlist'
 import {
@@ -4126,11 +4127,7 @@ function quoteVwap(quote: ScreenerLiveQuote): number | null {
 }
 
 function isContinuedOnePrice(quote: ScreenerLiveQuote): boolean {
-  return (
-    quote.prevClose > 0 &&
-    quote.changePct >= 9.5 &&
-    Math.abs(quote.high - quote.low) < 0.005
-  )
+  return isOneWordLimitUpQuote(quote)
 }
 
 function candidateMonitorRows(analysis: LimitLadderAnalysis): LadderStockAnalysis[] {
@@ -4472,12 +4469,13 @@ function themeDirections(
       const amountSharePct = totalAmount > 0 ? r2((themeAmount / totalAmount) * 100) : null
       const core = [...values].sort(
         (a, b) =>
-          Number(b.gap >= 9.5) - Number(a.gap >= 9.5) ||
+          Number(gapNearUpperLimit(b.stock.code, b.quote.tradeDate, b.gap, b.quote.name)) -
+            Number(gapNearUpperLimit(a.stock.code, a.quote.tradeDate, a.gap, a.quote.name)) ||
           b.stock.consecutiveDays - a.stock.consecutiveDays ||
           (b.stock.promotionScore ?? b.stock.score) -
             (a.stock.promotionScore ?? a.stock.score),
       )[0]
-      const coreOnePrice = core.gap >= 9.5
+      const coreOnePrice = gapNearUpperLimit(core.stock.code, core.quote.tradeDate, core.gap, core.quote.name)
       const assistants = values.filter(
         (row) => row.stock.code !== core.stock.code && row.gap >= 1,
       )

@@ -1077,6 +1077,16 @@ export interface KlineFetchResult {
   quality?: 'full' | 'partial' | 'degraded' | 'unusable'
   warnings?: string[]
   evidence?: PointInTimeEvidence<KlineBar[]>
+  /**
+   * Present on official-close fetches. providerTimePublished stays false:
+   * these endpoints do not supply a per-bar publication time.
+   */
+  seriesObservation?: {
+    receivedAt: string
+    provider: string
+    adjustment: KlineAdjustment
+    providerTimePublished: false
+  }
 }
 
 // ── Per-host circuit breaker for kline sources ────────────────────────────
@@ -1317,6 +1327,65 @@ export async function fetchStockKline(
   if (eastmoney) return eastmoney
   if (period < 101) throw new Error(`No verified adjusted intraday provider for period ${period}`)
   throw new Error('Tencent、Sina 与 East Money K线均不可用')
+}
+
+function stampOfficialCloseObservation(result: KlineFetchResult): KlineFetchResult {
+  const receivedAt = result.receivedAt ?? new Date().toISOString()
+  const receivedMs = Date.parse(receivedAt)
+  const klines = result.klines.map((bar) => {
+    const sessionCloseMs = Date.parse(`${bar.date.slice(0, 10)}T15:00:00+08:00`)
+    const settled = Number.isFinite(sessionCloseMs) && Number.isFinite(receivedMs) && receivedMs >= sessionCloseMs
+    return { ...bar, settled, providerAt: null }
+  })
+  return {
+    ...result,
+    klines,
+    providerAt: null,
+    seriesObservation: {
+      receivedAt,
+      provider: result.provider ?? 'unknown',
+      adjustment: result.adjustment ?? 'unknown',
+      providerTimePublished: false,
+    },
+  }
+}
+
+/**
+ * Daily bars for an official-close scan. East Money qfq is preferred because
+ * it publishes amount; Tencent qfq is the fallback. Sina may still appear when
+ * both fail, and callers must reject it. providerAt is left null.
+ */
+export async function fetchOfficialCloseDailyKline(
+  stockCode: string,
+  count = 300,
+): Promise<KlineFetchResult> {
+  const eastmoney = await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq', eastmoneyOnly: true })
+  const eastmoneyUsable =
+    eastmoney.provider === 'eastmoney' &&
+    eastmoney.adjustment === 'qfq' &&
+    eastmoney.klines.length > 0 &&
+    eastmoney.klines.every((bar) => bar.turnover != null && bar.turnover > 0)
+  const selected = eastmoneyUsable
+    ? eastmoney
+    : await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq' })
+  return stampOfficialCloseObservation(selected)
+}
+
+/** qfq bars for shape and moving averages, plus a raw series for limit tags. */
+export async function fetchPairedDailyKlines(
+  stockCode: string,
+  count = 300,
+  mode: 'ordinary' | 'official-close' = 'ordinary',
+): Promise<{ qfq: KlineFetchResult; raw: KlineFetchResult | null }> {
+  const qfq = mode === 'official-close'
+    ? await fetchOfficialCloseDailyKline(stockCode, count)
+    : await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq' })
+  try {
+    const raw = await fetchStockKline(stockCode, 101, count, { adjustment: 'raw' })
+    return { qfq, raw }
+  } catch {
+    return { qfq, raw: null }
+  }
 }
 
 // ── Stock fundamentals ────────────────────────────────────

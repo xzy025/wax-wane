@@ -34,6 +34,10 @@ function storePath(): string {
   return process.env.SCREENER_UNIVERSE_STORE ?? DEFAULT_STORE_PATH
 }
 
+function datedPath(tradeDate: string): string {
+  return join(dirname(storePath()), 'by-date', `${tradeDate}.json`)
+}
+
 export function loadScreenerUniverse(): StoredScreenerUniverse | null {
   try {
     const raw = JSON.parse(readFileSync(storePath(), 'utf8')) as Partial<StoredScreenerUniverse> & {
@@ -83,16 +87,17 @@ export function persistScreenerUniverse(args: PersistScreenerUniverseArgs): bool
     ([, row]) => Number(row.f2) > 0 && String(row.f14 ?? '').trim().length > 0,
   ).length
   const coverage = validCount / args.expectedTotal
+  const clean = args.rows.map(({ __clistHost: _host, __quoteSource: _source, __expectedActive: _active, ...row }) => row)
+  const now = args.validatedAt ?? new Date().toISOString()
 
   const existing = loadScreenerUniverse()
+  writeDatedUniverseSnapshot(args, clean, validCount, coverage, now)
   if (existing && !existing.legacy && Math.round(existing.coverage * 1e4) > Math.round(coverage * 1e4)) {
     return false
   }
 
   mkdirSync(dirname(storePath()), { recursive: true })
   const tmp = `${storePath()}.${process.pid}.tmp`
-  const clean = args.rows.map(({ __clistHost: _host, __quoteSource: _source, __expectedActive: _active, ...row }) => row)
-  const now = args.validatedAt ?? new Date().toISOString()
   writeFileSync(
     tmp,
     JSON.stringify(
@@ -114,4 +119,61 @@ export function persistScreenerUniverse(args: PersistScreenerUniverseArgs): bool
   )
   renameSync(tmp, storePath())
   return true
+}
+
+function writeDatedUniverseSnapshot(
+  args: PersistScreenerUniverseArgs,
+  rows: Record<string, unknown>[],
+  validCount: number,
+  coverage: number,
+  now: string,
+): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(args.tradeDate)) return
+  const path = datedPath(args.tradeDate)
+  const existing = readDated(path)
+  if (existing && Math.round(existing.coverage * 1e4) > Math.round(coverage * 1e4)) return
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(
+    tmp,
+    JSON.stringify(
+      {
+        version: SCREENER_UNIVERSE_VERSION,
+        savedAt: now,
+        tradeDate: args.tradeDate,
+        expectedTotal: args.expectedTotal,
+        validCount,
+        coverage,
+        sources: args.sources,
+        validatedAt: now,
+        legacy: false,
+        rows,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  renameSync(tmp, path)
+}
+
+function readDated(path: string): StoredScreenerUniverse | null {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as StoredScreenerUniverse
+    if (!raw || raw.tradeDate == null || !Array.isArray(raw.rows)) return null
+    return raw
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Universe captured on `tradeDate`. A missing file is unavailable.
+ * This never falls back to the latest store, whose names and liquidity are today's.
+ */
+export function loadPointInTimeUniverse(tradeDate: string): StoredScreenerUniverse | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) return null
+  const stored = readDated(datedPath(tradeDate))
+  if (!stored || stored.tradeDate !== tradeDate) return null
+  return stored
 }
