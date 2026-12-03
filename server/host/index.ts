@@ -45,6 +45,26 @@ export type {
 export { fetchTencentBatchQuotesDetailed } from '../services/screenerLiveQuotes'
 export type { BatchQuoteResult } from '../services/screenerLiveQuotes'
 export type { ScreenerSourceFallback } from '../services/screenerDataContract'
+export { fetchOfficialCloseDailyKline, fetchPairedDailyKlines } from '../services/ashare'
+export type { KlineFetchResult } from '../services/ashare'
+export { assessOfficialCloseDailyBars, sessionCloseMs } from '../market-data/officialCloseBars'
+export type { OfficialCloseAssessment, OfficialCloseObservation } from '../market-data/officialCloseBars'
+export { buildProvisionalIntradayBar } from '../market-data/provisionalIntradayBar'
+export type { ProvisionalIntradayBar } from '../market-data/provisionalIntradayBar'
+export { loadPointInTimeUniverse } from '../services/screenerUniverseStore'
+export { selectInvestableRows } from '../market-rules/pointInTimeUniverse'
+export type { InvestableUniverse, InvestableMember } from '../market-rules/pointInTimeUniverse'
+export {
+  changePctReachesUpperLimit,
+  gapNearUpperLimit,
+  isOneWordLimitUpQuote,
+  rawLimitFacts,
+  securityObservedOnDate,
+} from '../market-rules/limitTags'
+export { countsAsBuyOpportunity, isMonitorGroup, netRoundTripPnl, simulateNextSessionFill } from '../market-rules/executionFills'
+export type { NextSessionFill, NextSessionFillInput } from '../market-rules/executionFills'
+export { dedupeBuyOpportunities } from '../market-rules/opportunityDedupe'
+export { tradingCostsForDate, transactionCostCny } from '../market-rules/tradingCosts'
 
 // ── 契约类型 ─────────────────────────────────────────────────────────
 export { STRATEGY_CONTRACT_VERSION } from '../strategy/contract'

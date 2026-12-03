@@ -802,14 +802,14 @@ export default {
       research: 'Research watch',
     },
     hdDesc:
-      'Pullback day of a consecutive-new-high leader: dry-up volume + doji + holds the 5-day line + did not collapse (close in the upper half) = a shakeout low-suck entry. Pure price/volume (no turnover/intraday needed); backtested ≈0.19R, PF 1.30 (beats the breakout baseline 0.08R).',
+      'Pullback day of a consecutive-new-high leader: dry-up volume + doji + holds the 5-day line + did not collapse (close in the upper half). Pure price/volume. The printed price is the signal; the fill is the next tradable session. Old close-entry expectancy and profit factor are not current performance and stay hidden until that rerun is backfilled.',
     hdCard: {
       nh: 'New high',
       dry: 'Dry-up',
       doji: 'Body%',
       retrace: 'vs high',
       plan: 'Trade plan',
-      buy: 'Entry',
+      buy: 'Signal',
       stop: 'Stop',
       target: 'Target',
       pos: 'Size',
@@ -824,7 +824,7 @@ export default {
       hsBadge: 'Crowded-sector divergence',
     },
     pbDesc:
-      'Leader deep-pulled-back (Fib retrace) → rounding bottom → volume restart: buy on the restart day, stop at the arc low, target the prior high. A swing setup — most exits are time-based; backtested expectancy ≈0.2R (beats the breakout baseline).',
+      'Leader deep-pulled-back (Fib retrace) → rounding bottom → volume restart: the restart day is the signal, stop at the arc low, target the prior high. A swing setup — most exits are time-based. Signal-day close is not the fill. Old close-entry expectancy is not current performance and stays hidden until the next-session rerun is backfilled.',
     pbCard: {
       priorHigh: 'Prior high',
       arcLow: 'Arc low',
@@ -837,12 +837,12 @@ export default {
       volSpike: 'Vol spike',
     },
     vbDesc:
-      'Money-driven volume breakout: a strong stock whose intermediate MAs are not yet stacked (full bull alignment fails) but breaks to a genuine 52-week high on sustained heavy volume (e.g. Xingfa: MA60<MA120 rejected by the trend template, yet making new highs on heavy volume). Relaxed to MA5>MA21; pure price/volume, backtested ≈0.27R, PF 1.41 (beats the breakout baseline 0.08R).',
+      'Money-driven volume breakout: a strong stock whose intermediate MAs are not yet stacked (full bull alignment fails) but breaks to a genuine 52-week high on sustained heavy volume (e.g. Xingfa: MA60<MA120 rejected by the trend template, yet making new highs on heavy volume). Relaxed to MA5>MA21; pure price/volume. The card price is the signal, not the fill. Old close-entry expectancy and profit factor are not current performance and stay hidden until the same-basis rerun is backfilled.',
     vbCard: {
       hi: 'Pivot',
       burst: 'Vol days',
       avg: 'Avg vol',
-      buy: 'Entry',
+      buy: 'Signal',
       target: 'Target',
       stop: 'Stop',
       rr: 'R:R',
@@ -876,7 +876,7 @@ export default {
       historyVolume: 'Hist vol pct',
       floorRise: 'Rising floor',
       closeStrength: 'Close strength',
-      entry: 'Entry',
+      entry: 'Signal',
       stop: 'Stop',
       target: 'Target',
       rr: 'R:R',
@@ -942,7 +942,7 @@ export default {
       volume: '20d volume',
       platform: 'Platform range',
       trigger: 'Trigger',
-      entry: 'Entry ref',
+      entry: 'Next-session fill',
       stop: 'Structure stop',
       target: 'First realistic pressure',
       rr: 'Realistic R',
@@ -963,14 +963,14 @@ export default {
         'Engineering defaults · research: daily confirmation is executable no earlier than the next tradable session; intraday Dragon Return signals may change before bar close. Not investment advice.',
     },
     frDesc:
-      'Fund Resonance · Institutional Surveys (a Hangzhou quant short-term play): heavy volume (the volume factor) + short-term bull strength + institutional surveys within the last 20 days (disclosure-date basis), ~3-day holds, 4% stop. The backtestable subset backtests at ≈0.42R, PF 2.22 (beats divergence 0.19R and vol-breakout 0.27R; the survey factor lifts expectancy from 0.09R to 0.29R, stop calibration to 0.42R). A 5-arm entry comparison: same-day close entry beats next-day open (0.29R vs 0.19R), and "buy only on next-day gap-up" was rejected by backtest. The "Fund Resonance" badge = intersection of top-200 main net-inflow and top-200 turnover (a live add-on, unbacktested as there is no free history).',
+      'Fund Resonance · Institutional Surveys (a Hangzhou quant short-term play): heavy volume (the volume factor) + short-term bull strength + institutional surveys within the last 20 days (disclosure-date basis), ~3-day holds, 4% stop. The card price is the signal. Fills use the next tradable session, and same-day close is not described as the better entry. Old close-entry comparisons are not current performance and stay hidden until that rerun is backfilled. The "Fund Resonance" badge = intersection of top-200 main net-inflow and top-200 turnover (a live add-on, unbacktested as there is no free history).',
     frCard: {
       survey: 'Surveys',
       orgs: 'orgs',
       vol: 'Vol',
       mom: 'Mom',
       gap: 'Gap',
-      buy: 'Entry',
+      buy: 'Signal',
       target: 'Target',
       stop: 'Stop',
       rr: 'R:R',
@@ -990,7 +990,7 @@ export default {
       title: 'Sector × Stock Fund Resonance Top10',
       disclaimer:
         '⚠ Research ranking · not a strategy · not a buy signal · not backtested: Eastmoney sector and stock fund flows drive the ranking; Sina directions are only a cross-source check',
-      backtestNote: 'Backtested candidates (0.42R/PF2.22)',
+      backtestNote: 'Baseline pending a next-session rerun; not current performance',
       empty: 'No qualifying names (data source may be gated off, or no intersection today)',
       colRank: '#',
       colName: 'Name',
@@ -1010,7 +1010,7 @@ export default {
       distribution: 'Distribution?',
     },
     bhDesc:
-      'Breakout-Hold · Continuation (the 精测电子300567 setup): a high-volume big bullish candle clears the prior high → 1-2 small bullish/doji candles consolidate (higher highs + higher lows, holding above the breakout) → strength without giving back. Signal day = the consolidation day; in practice enter only when the next day breaks above the consolidation high (trigger) — a flag-breakout confirmation. Confirmation entry backtests ≈0.45R/PF1.90 (highest of all strategies; entering at the consolidation close is only 0.17R — entry confirmation is the key). "Broke Out Today" only catches the breakout day itself; this strategy catches the post-breakout continuation.',
+      'Breakout-Hold · Continuation (the 精测电子300567 setup): a high-volume big bullish candle clears the prior high → 1-2 small bullish/doji candles consolidate (higher highs + higher lows, holding above the breakout) → strength without giving back. Signal day = the consolidation day; the fill waits until the next session breaks the consolidation high (trigger). The consolidation close is only the signal. "Broke Out Today" only catches the breakout day itself; this strategy catches the post-breakout continuation. Old confirmation-versus-close figures are not current performance and stay hidden until the same-basis rerun is backfilled.',
     bhCard: {
       pole: 'Pole (vol)',
       consol: 'Consol',
@@ -1029,18 +1029,18 @@ export default {
         '⚠ Not a buy signal · not backtested · volume below the 2.2x confirmation gate (actual 1.5~2.2x) — informational only',
     },
     tnDesc:
-      'Trend New-High · Leaders (e.g. 中国巨石600176): full bull alignment (C>MA20>MA60>MA120>MA250, MA250 rising) + price at/within 5% of the 52-week high + sustained new highs recently (≥3 of the last 20 sessions made a fresh 40-day high). It deliberately collects the trend leaders the breakout strategy rejects as "too extended" (it intercepts chasing above pivot×1.05). Pure price/volume; backtested ≈0.28R, PF 1.52 (EXT-guard 15% + 40-day lookback tuning; max drawdown actually dropped). Enter at close as a trend-follow, stop below MA20.',
+      'Trend New-High · Leaders (e.g. 中国巨石600176): full bull alignment (C>MA20>MA60>MA120>MA250, MA250 rising) + price at/within 5% of the 52-week high + sustained new highs recently (≥3 of the last 20 sessions made a fresh 40-day high). It deliberately collects the trend leaders the breakout strategy rejects as "too extended" (it intercepts chasing above pivot×1.05). Pure price/volume. The signal is generated after the close and the fill is the next tradable session; stop reference is MA20. Old close-entry figures are not current performance and stay hidden until the same-basis rerun is backfilled.',
     tnCard: {
       nh: 'New highs',
       dist: 'vs 52w-high',
       rs: 'RS',
-      entry: 'Entry',
+      entry: 'Signal',
       ma: 'MA20 ref',
       stop: 'Stop',
       target: 'Target',
       rr: 'R:R',
       plan: 'Plan',
-      buy: 'Entry',
+      buy: 'Signal',
       pos: 'Size',
       times: '×',
     },
@@ -1071,7 +1071,7 @@ export default {
       pos: '52w pos',
       days: 'd',
       monitorNote:
-        "Vol accumulation · don't pre-buy the base (backtest −0.24R) · confirm entry failed re-adjudication (0.01R), trigger level is watch-only",
+        'Vol accumulation · monitor list · excluded from buy-side counts and overall performance. Old backtest figures are withdrawn until a next-session rerun is backfilled.',
       stairNote:
         'Stair-volume watch · un-backtested · wait for resistance clearance or a low-volume retest',
       box: 'Box pattern',
@@ -1149,7 +1149,7 @@ export default {
     },
     crossTitle: 'LHB × Screener · Smart-money Confluence',
     crossDesc:
-      'Breakout/trigger names also on the recent 5-day dragon-tiger board (institutional / net buy) — backtest shows LHB-backed breakouts have markedly higher expectancy (inst 0.58–0.97R vs 0.35R without).',
+      'Breakout/trigger names also on the recent 5-day dragon-tiger board (institutional / net buy). Trigger stays on the monitor list. Old LHB expectancy figures are not current performance and stay hidden until a next-session rerun is backfilled.',
     crossEmpty: 'No LHB-confluent names right now (no candidate on the board in the last 5 days)',
     regime: {
       attack: 'Attack',
@@ -1169,13 +1169,13 @@ export default {
     card: {
       price: 'Price',
       pivot: 'Pivot',
-      entry: 'Entry',
+      entry: 'Signal',
       add: 'Add',
       confirmAt: 'Confirm level',
       confirmTip:
-        'Watch level: becomes a breakout buy only on a volume close above it; direct trigger buys conflict (live −0.43R vs backtest +0.39R) — wait for confirmation',
+        'Watch level: a volume close above it is a breakout signal, not a same-day fill. Trigger is a monitor list and is excluded from overall performance.',
       triggerNote:
-        'Watch — wait for volume breakout confirmation (direct buy: live −0.43R vs backtest +0.39R, evidence accruing)',
+        'Monitor list · not a buy · excluded from overall performance. Wait for the next tradable session; signal-day close is not the fill.',
       instConfirmed: 'Inst-confirmed',
       entryTip:
         'Confirm the breakout after close, then enter at the next-session open. Stop and target are rebased from the actual fill. Consider adds only after +1R; move to breakeven at +1R and trail MA10 after +2R. Old close-entry pyramid and LHB statistics are hidden until rerun on the same basis.',
@@ -1230,7 +1230,7 @@ export default {
       overall: 'All strategies',
       colStrategy: 'Strategy',
       colLiveExpR: 'Live exp.R',
-      colBtExpR: 'Backtest R',
+      colBtExpR: 'Backtest R (pending rerun, not current)',
       colDelta: 'Δ vs BT',
       colLivePF: 'Live PF',
       colWin: 'Win%',
@@ -1264,7 +1264,7 @@ export default {
         'Pure out-of-sample forward tracking, not a backtest. Daily signals enter at the next-session open; stop and target are rebased from the actual entry price, while adjustment rebasing preserves R. Breakout-Hold (bhold) still requires a next-day trigger break. Trigger is observation-only and excluded from the overall row. Names suspended >15 days are closed mark-to-last.',
       matured: 'Matured',
       prematureNote:
-        'Sample not yet matured: closed trades are mostly fast stop-outs, while winners are still open (they need close to the full ~20 sessions to hit target). So the closed-only expectancy is badly understated and biased to the loss side. Read Float R for now; as positions mature the closed figures will converge toward the backtest baseline.',
+        'Sample not yet matured: closed trades are mostly fast stop-outs, while winners are still open (they need close to the full ~20 sessions to hit target). So the closed-only expectancy is badly understated and biased to the loss side. Read Float R for now. The retired close-entry baseline is not the target these samples are expected to match.',
       confidence: { low: 'Very thin sample (n<10)', medium: 'Thin sample (n<30)' },
       segments: {
         title: 'Attribution segments (out-of-sample, breakout only)',

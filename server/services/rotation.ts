@@ -677,3 +677,24 @@ export async function fetchBoardConstituents(
   }
   return []
 }
+
+/**
+ * Overlay compatibility. Private `server/routes/rotation.ts` imports this name
+ * from the public rotation service. The strategy itself lives in the private
+ * pack (`server/services/boardStrategyScan.ts`) and is loaded only when the
+ * endpoint is called, so a missing drill-down does not prevent the screener
+ * routes from mounting.
+ */
+export async function fetchBoardStocks(bkCode: string): Promise<unknown> {
+  const specifier = './boardStrategyScan.ts'
+  let mod: { fetchBoardStocks?: (code: string) => Promise<unknown> }
+  try {
+    mod = (await import(specifier)) as { fetchBoardStocks?: (code: string) => Promise<unknown> }
+  } catch {
+    throw new Error('板块下钻战法未安装（wax-wane-strategy server/services/boardStrategyScan.ts）')
+  }
+  if (typeof mod.fetchBoardStocks !== 'function') {
+    throw new Error('板块下钻战法未安装（wax-wane-strategy server/services/boardStrategyScan.ts）')
+  }
+  return mod.fetchBoardStocks(bkCode)
+}

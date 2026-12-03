@@ -127,7 +127,12 @@ export interface StrategyPanels {
 export interface StrategyLadder {
   /** 由天梯原始证据构造接力路径证据对象。 */
   buildRelayPathEvidence?(input: unknown): RelayPathEvidence
-  /** 按连板数选首板/连板评分模型。 */
+  /**
+   * 按连板数选首板/连板评分模型。
+   * 私有 `register.ts` 的 ladder 必须导出此方法。评分函数已经在私有
+   * `server/services/relayPathScoring.ts`：连板数 <= 1 用 scoreFirstBoardPath，
+   * 否则用 scoreStreakPath。未接线时公开天梯的 relayPathScore 保持 undefined。
+   */
   scoreRelayPath?(evidence: RelayPathEvidence, consecutiveDays: number): RelayPathScore
   /** 首板扫描（供 `routes/ladder` / `routes/ops` / scheduler 调用）。 */
   fetchFirstBoardScan?(date: string): Promise<unknown>

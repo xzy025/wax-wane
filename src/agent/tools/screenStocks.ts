@@ -1,4 +1,6 @@
 import type { ToolModule } from '../types'
+import { todayShanghai } from '../../../server/lib/time'
+import { changePctReachesUpperLimit } from '../../../server/market-rules/limitTags'
 
 interface StockCandidate {
   code: string
@@ -88,21 +90,18 @@ export const screenStocks: ToolModule = {
 
       // === 首板涨停模式 ===
       if (model === 'firstBoard' || model === 'all') {
-        // 筛选涨幅接近涨停的股票（9.5% - 10%）
-        const nearLimitUp = limitUpStocks.filter((s: { changePct: number }) => {
-          return s.changePct >= 9.5 && s.changePct < 10.5
-        })
-
-        // 筛选涨停股
-        const limitUpCandidates = limitUpStocks.filter((s: { changePct: number }) => {
-          return s.changePct >= 19.5 || (s.changePct >= 9.5 && s.changePct <= 10.5)
-        })
+        const asOf = todayShanghai()
+        const atBoardLimit = (stock: { code: string; name?: string; changePct: number }) =>
+          changePctReachesUpperLimit({
+            code: stock.code,
+            asOfDate: asOf,
+            changePct: stock.changePct,
+            name: stock.name,
+            nameObservedOn: asOf,
+          })
+        const limitUpCandidates = limitUpStocks.filter(atBoardLimit)
 
         for (const stock of limitUpCandidates.slice(0, 8)) {
-          const is20cm = stock.code.startsWith('300') || stock.code.startsWith('301') || stock.code.startsWith('688')
-          const limitPct = is20cm ? 20 : 10
-          const isLimitUp = stock.changePct >= limitPct - 0.5
-
           candidates.push({
             code: stock.code,
             name: stock.name,
@@ -110,9 +109,7 @@ export const screenStocks: ToolModule = {
             changePct: stock.changePct,
             turnoverRate: stock.turnoverRate ?? 0,
             amount: stock.amount ?? 0,
-            reason: isLimitUp
-              ? `涨停 ${stock.changePct.toFixed(1)}%，换手率 ${(stock.turnoverRate ?? 0).toFixed(1)}%，成交额 ${((stock.amount ?? 0) / 100000000).toFixed(2)}亿`
-              : `涨幅 ${stock.changePct.toFixed(1)}%，接近涨停`,
+            reason: `涨停 ${stock.changePct.toFixed(1)}%，换手率 ${(stock.turnoverRate ?? 0).toFixed(1)}%，成交额 ${((stock.amount ?? 0) / 100000000).toFixed(2)}亿`,
             model: '首板涨停',
             confidence: sentiment === 'good' || sentiment === 'very_good' ? 'high' : 'medium',
           })
