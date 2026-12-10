@@ -17,6 +17,7 @@ import { clearOrgSurveyBoardCache } from '../services/orgSurveyBoard'
 import { clearRotationCache } from '../services/rotation'
 import { clearRotationTempoCache } from '../services/rotationTempo'
 import { fetchDragonTiger, fetchTradingDates, clearMoneyFlowCache } from '../services/moneyflow'
+import { getSeatFeedback, getSeatFeedbackSummary, getSeatRankings } from '../services/seatRankings'
 import { clearNewsFlashCache } from '../services/newsFlash'
 import { clearResearchCache } from '../services/research'
 import { resetFeishuCooldown } from '../services/feishuSync'
@@ -179,6 +180,44 @@ router.get('/api/moneyflow/dates', async (_req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
     res.status(500).json({ error: message })
+  }
+})
+
+function validSeatDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const time = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value
+}
+
+router.get('/api/moneyflow/seat-rankings', async (req, res) => {
+  const { date, window = '60', universe = 'relay', seat, summary } = req.query
+  if ((date !== undefined && !validSeatDate(date)) || (window !== '20' && window !== '60' && window !== '120')
+    || (universe !== 'all' && universe !== 'first' && universe !== 'relay')
+    || (seat !== undefined && (typeof seat !== 'string' || seat.length > 150))
+    || (summary !== undefined && (summary !== '1' || !seat))) {
+    res.status(400).json({ error: '无效的席位排行参数' })
+    return
+  }
+  try {
+    const days = window === '20' ? 20 : window === '60' ? 60 : 120
+    res.json(summary === '1' && seat
+      ? await getSeatFeedbackSummary(days, universe, seat, date)
+      : await getSeatRankings(days, universe, date, seat))
+  } catch (error) {
+    res.status(503).json({ error: error instanceof Error ? error.message : '席位排行不可用' })
+  }
+})
+
+router.get('/api/moneyflow/seat-feedback', async (req, res) => {
+  const { date, code } = req.query
+  if (!validSeatDate(date) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: '无效的席位事件日期或股票代码' })
+    return
+  }
+  try {
+    res.json(await getSeatFeedback(date, code))
+  } catch (error) {
+    res.status(503).json({ error: error instanceof Error ? error.message : '反馈不可用' })
   }
 })
 

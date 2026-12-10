@@ -780,6 +780,7 @@ export async function fetchStockKline(
   stockCode: string,
   period: number = 101, // 101=daily, 102=weekly, 103=monthly
   count: number = 30,
+  options: { adjustedOnly?: boolean } = {},
 ): Promise<{ name: string; klines: KlineBar[] }> {
   const prefix = stockCode.startsWith('6') ? '1' : '0'
   const secid = `${prefix}.${stockCode}`
@@ -844,7 +845,7 @@ export async function fetchStockKline(
         const json = (await res.json()) as any
         const node = json?.data?.[tcSym]
         // qfqday/qfqweek/qfqmonth when adjusted; fall back to plain key if absent.
-        const rows = (node?.[`qfq${tcPeriod}`] ?? node?.[tcPeriod]) as (string | number)[][] | undefined
+        const rows = (node?.[`qfq${tcPeriod}`] ?? (options.adjustedOnly ? undefined : node?.[tcPeriod])) as (string | number)[][] | undefined
         const name = toStr(node?.qt?.[tcSym]?.[1])
         const klines: KlineBar[] = []
 
@@ -879,6 +880,7 @@ export async function fetchStockKline(
     }
   }
 
+  if (options.adjustedOnly) throw new Error('前复权 K 线不可用')
   // Fallback 2: Sina API (不复权 — last resort; adjustment basis differs from EM/Tencent)
   const scale = period === 102 ? 1680 : period === 103 ? 7200 : 240
   const symbol = stockCode.startsWith('6') ? `sh${stockCode}` : `sz${stockCode}`

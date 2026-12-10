@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { ArrowUp, ArrowDown } from 'phosphor-react'
 import { useMoneyFlow, useTradingDates, type LhbStock, type Seat } from '../hooks/useMoneyFlow'
 import MarketDatePicker, { getLastTradingDay } from '../components/MarketDatePicker'
+import SeatRankingsPanel from './SeatRankingsPanel'
 import type { Translation } from '../types'
 
 interface MoneyFlowViewProps {
@@ -35,13 +36,14 @@ function emHref(code: string): string {
   return `https://quote.eastmoney.com/${code.startsWith('6') ? 'sh' : 'sz'}${code}.html`
 }
 
-export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
+export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
   const [period, setPeriod] = useState<Period>(1)
   const [date, setDate] = useState('') // '' → latest trading day
   const { dates, latest } = useTradingDates()
   const { data, loading, error, lastUpdated, refresh } = useMoneyFlow(date || undefined, period)
   const [flow, setFlow] = useState<FlowFilter>('all')
   const [concept, setConcept] = useState<string | null>(null) // null → 全部
+  const [showSeatRankings, setShowSeatRankings] = useState(false)
 
   const m = t.moneyflow
   const selectedDate = date || latest || getLastTradingDay()
@@ -75,6 +77,14 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
       </div>
 
       <p className="muted-line">{m.hint}</p>
+
+      <div className="dt-filter">
+        <button type="button" className={`seg-btn ${showSeatRankings ? 'active' : ''}`}
+          aria-expanded={showSeatRankings} onClick={() => setShowSeatRankings((value) => !value)}>
+          {language === 'zh' ? '涨停席位排行' : 'Limit-up seat rankings'}
+        </button>
+      </div>
+      {showSeatRankings && <SeatRankingsPanel date={date || undefined} language={language} />}
 
       {error && <div className="banner-error">{m.loadFail}</div>}
 

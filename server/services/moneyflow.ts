@@ -8,6 +8,7 @@
 //   按 交易日×窗口 缓存：历史日期不可变长缓存，当日短缓存。概念另按 code 缓存（跨日期/窗口复用）。
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { fetchIndexKline } from './ashare'
 import { toSecids } from './emQuotes'
 import { classifySeat } from '../config/hotMoneySeats'
 
@@ -344,17 +345,77 @@ async function fetchMainReport(date?: string): Promise<{ tradeDate: string; rows
 }
 
 /** 营业部明细原始行（买/卖）：一次取当日全市场。供单日分组 + 多日窗口累计复用。 */
+function seatReportUrl(date: string, side: 'BUY' | 'SELL', page: number, size: number): string {
+  const report = side === 'BUY' ? 'RPT_BILLBOARD_DAILYDETAILSBUY' : 'RPT_BILLBOARD_DAILYDETAILSSELL'
+  const query = new URLSearchParams({
+    reportName: report, columns: `TRADE_DATE,SECURITY_CODE,OPERATEDEPT_NAME,EXPLANATION,${side}`,
+    source: 'WEB', client: 'WEB', pageNumber: String(page), pageSize: String(size),
+    filter: `(TRADE_DATE='${date}')`,
+  })
+  return `https://datacenter-web.eastmoney.com/api/data/v1/get?${query}`
+}
+
+export interface DailySeatAppearance {
+  code: string
+  seat: string
+  side: 'BUY' | 'SELL'
+  amount: number
+  reason: string
+}
+
+export function isSingleDaySeatDisclosure(reason: string): boolean {
+  return Boolean(reason.trim()) && !/累计|异常波动|连续\s*[一二三四五六七八九十百零两\d]+\s*(?:个\s*)?(?:交易)?日/.test(reason)
+}
+
+/** Full, dated disclosure rows. Fail closed on a partial page or unknown window. */
+export async function fetchDailySeatAppearances(date: string, side: 'BUY' | 'SELL'): Promise<DailySeatAppearance[]> {
+  const rows: DailySeatAppearance[] = []
+  const pageSize = 500
+  let total: number | undefined
+  let pages = 1
+  for (let page = 1; page <= pages; page++) {
+    const url = `${seatReportUrl(date, side, page, pageSize)}&sortColumns=SECURITY_CODE,OPERATEDEPT_NAME,EXPLANATION,${side}&sortTypes=1,1,1,-1`
+    const response = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
+    if (!response.ok) throw new Error(`龙虎榜 ${side} 第 ${page} 页 HTTP ${response.status}`)
+    const json = await response.json() as {
+      success?: boolean
+      result?: { count: number; pages: number; data: Record<string, unknown>[] | null }
+    }
+    const result = json.result
+    if (json.success !== true || !result || !Number.isInteger(result.pages) || !Number.isInteger(result.count)
+      || result.count < 0 || result.pages !== Math.ceil(result.count / pageSize) || result.pages > 30
+      || (total !== undefined && total !== result.count)) {
+      throw new Error(`龙虎榜 ${side} 分页总数未核`)
+    }
+    total = result.count
+    pages = result.pages
+    const data = result.data ?? []
+    if (!Array.isArray(data) || data.length !== Math.min(pageSize, total - (page - 1) * pageSize)) {
+      throw new Error(`龙虎榜 ${side} 第 ${page} 页不完整`)
+    }
+    for (const raw of data) {
+      const code = String(raw.SECURITY_CODE ?? '')
+      const seat = String(raw.OPERATEDEPT_NAME ?? '').normalize('NFKC').replace(/\s+/g, '')
+      const reason = String(raw.EXPLANATION ?? '').normalize('NFKC').trim()
+      const value = raw[side]
+      const amount = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN
+      if (String(raw.TRADE_DATE ?? '').slice(0, 10) !== date || !/^\d{6}$/.test(code)
+        || !seat || !reason || !Number.isFinite(amount) || amount < 0) {
+        throw new Error(`龙虎榜 ${side} 明细日期、席位或金额未核`)
+      }
+      if (isSingleDaySeatDisclosure(reason)) rows.push({ code, seat, side, amount, reason })
+    }
+  }
+  return rows
+}
+
 async function fetchSeatRows(
   date: string,
   side: 'BUY' | 'SELL',
 ): Promise<Array<{ code: string; name: string; amount: number }>> {
   try {
-    const reportName = side === 'BUY' ? 'RPT_BILLBOARD_DAILYDETAILSBUY' : 'RPT_BILLBOARD_DAILYDETAILSSELL'
     const amountCol = side === 'BUY' ? 'BUY' : 'SELL'
-    const url =
-      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=${reportName}` +
-      `&columns=SECURITY_CODE,OPERATEDEPT_NAME,${amountCol}&source=WEB&client=WEB&pageNumber=1&pageSize=2000` +
-      `&filter=(TRADE_DATE='${date}')`
+    const url = seatReportUrl(date, side, 1, 2000)
     const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
     if (!res.ok) return []
     const json = (await res.json()) as any
@@ -416,22 +477,14 @@ interface DatesEntry {
 const datesCache = new Map<string, DatesEntry>()
 const DATES_TTL = 30 * 60_000
 
-/** 最近交易日（降序）。`upto` 给定则只取 ≤ upto 的；distinct TRADE_DATE 即真实交易日（周末/节假日自动缺席）。 */
+/** 用沪深 300 日线取最近交易日（降序），避免龙虎榜明细的行数上限截短日期窗口。 */
 export async function fetchTradingDates(upto?: string): Promise<string[]> {
   const key = upto ?? 'latest'
   const hit = datesCache.get(key)
   if (hit && hit.expires > Date.now()) return hit.dates
   try {
-    const filter = upto ? `&filter=(TRADE_DATE<='${upto}')` : ''
-    const url =
-      `http://datacenter-web.eastmoney.com/api/data/v1/get?sortColumns=TRADE_DATE&sortTypes=-1&pageSize=800&pageNumber=1` +
-      `&reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=TRADE_DATE&source=WEB&client=WEB${filter}`
-    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
-    if (!res.ok) return []
-    const json = (await res.json()) as any
-    const data: any[] = json.result?.data ?? []
-    const dates = [...new Set(data.map((d) => String(d.TRADE_DATE).slice(0, 10)))].sort((a, b) => (a < b ? 1 : -1))
-    // 空日历=上游异常(龙虎榜交易日不可能为空),不缓存,下次调用重试。
+    const bars = await fetchIndexKline('1.000300', 320)
+    const dates = [...new Set(bars.map((bar) => bar.date).filter((date) => date && (!upto || date <= upto)))].sort().reverse()
     if (dates.length > 0) datesCache.set(key, { dates, expires: Date.now() + DATES_TTL })
     return dates
   } catch (err) {

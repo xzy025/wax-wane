@@ -923,6 +923,42 @@ p {
 /* ── 龙虎榜（Dragon-Tiger Board）卡片板 ───────────────────── */
 
 /* 周期 seg 行（当日/3日/5日） */
+.seat-rankings {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.seat-rankings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.seat-rankings-toolbar label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.seat-rankings-toolbar input,
+.seat-rankings-toolbar select {
+  min-height: 2rem;
+  padding: 0.2rem 0.45rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+}
+
+.seat-rankings-scroll { overflow-x: auto; }
+.seat-rankings-scroll table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.seat-rankings-scroll :is(th, td) { padding: 0.55rem 0.65rem; text-align: left; }
+.seat-rankings-scroll th { white-space: nowrap; }
+.seat-rankings-link { font: inherit; text-align: left; color: inherit; background: none; border: 0; text-decoration: underline; cursor: pointer; }
+.seat-rankings-detail { display: grid; gap: 0.55rem; }
+
 .dt-segs {
   display: flex;
   flex-wrap: wrap;
