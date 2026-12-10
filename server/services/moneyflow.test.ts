@@ -52,6 +52,7 @@ describe('disclosureCycleDays', () => {
   it('distinguishes official three-day cumulative disclosures from daily reasons', () => {
     expect(disclosureCycleDays('连续三个交易日内，涨幅偏离值累计达到20%的证券')).toBe(3)
     expect(disclosureCycleDays('连续3个交易日内日收盘价格涨幅偏离值累计达到20%')).toBe(3)
+    expect(disclosureCycleDays('异常期间价格涨幅偏离值累计达到32.88%')).toBe(3)
     expect(disclosureCycleDays('日换手率达到20%的前5只证券')).toBe(1)
   })
 })

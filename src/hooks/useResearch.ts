@@ -65,6 +65,8 @@ export interface ResearchData {
   analyzing: boolean
   /** 可选:容忍旧缓存响应;服务端未配置飞书时 configured=false。 */
   feishu?: FeishuSyncStatus
+  /** 东财研报拉取。缺省时旧响应仍可渲染。 */
+  reportPull?: FeishuSyncStatus
   reports: ResearchReportEntry[]
   digest: ResearchDigest | null
   generatedAt: string
@@ -85,6 +87,17 @@ const CONVERGE_POLL_MS = 20_000 // 后台分析进行中/有待分析时的收�
  * 时每 20s 静默补拉,分析逐篇落盘后前端自动点亮(LLM 全挂时服务端 30min 限流兜底,
  * 轮询本身不烧 LLM 调用)。date 缺省今日;切换历史日期自动重拉。
  */
+/** 面板仍要轮询：分析未完成、飞书或东财研报还在落盘、或汇总还没生成。 */
+export function researchHasUnfinished(data: ResearchData): boolean {
+  return (
+    data.analyzing ||
+    (data.feishu?.syncing ?? false) ||
+    (data.reportPull?.syncing ?? false) ||
+    data.reports.some((report) => report.status === 'pending') ||
+    (data.llmConfigured && !data.digest && data.reports.some((report) => report.status === 'analyzed'))
+  )
+}
+
 export function useResearch(date?: string): ResearchHookResult {
   const [data, setData] = useState<ResearchData | null>(null)
   const [loading, setLoading] = useState(false)
@@ -137,12 +150,7 @@ export function useResearch(date?: string): ResearchHookResult {
   // 收敛轮询:仅在有未完成分析时挂 timer,全部到终态自动停。「有已分析但汇总缺失」
   // 也算未完成——汇总 LLM 可能上轮失败,服务端 30 分钟窗口后会补生成,轮询要等到它落盘。
   // 飞书同步进行中同样算未完成:新 PDF 随时落盘,轮询等它出现。
-  const hasUnfinished =
-    !!data &&
-    (data.analyzing ||
-      (data.feishu?.syncing ?? false) ||
-      data.reports.some((r) => r.status === 'pending') ||
-      (data.llmConfigured && !data.digest && data.reports.some((r) => r.status === 'analyzed')))
+  const hasUnfinished = !!data && researchHasUnfinished(data)
   useEffect(() => {
     if (!hasUnfinished) return
     const timer = setInterval(() => {

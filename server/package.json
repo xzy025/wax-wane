@@ -21,6 +21,8 @@
     "research:relay": "tsx scripts/runRelayResearch.ts",
     "probe:liftban": "tsx scripts/liftBanProbe.ts",
     "probe:holdernum": "tsx scripts/holderNumProbe.ts",
+    "probe:lhb-exchange": "tsx scripts/exchangeLhbProbe.ts",
+    "probe:report-pull": "tsx scripts/reportPullProbe.ts",
     "backfill:us-daily": "tsx scripts/backfillUsDaily.ts",
     "refresh:settled": "node node_modules/tsx/dist/cli.mjs scripts/settleReview.ts",
     "calendar:refresh": "tsx scripts/refreshTradingCalendar.ts"
