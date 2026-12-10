@@ -3,7 +3,7 @@
 //
 // 取数:复用 moneyflow 的 fetchBillboardRows(全口径净买) + fetchInstitutionalNetByDate(机构专用净买)。
 // 关联 [[screener-feature]] [[board-sectors-feature]]。纯聚合(lhbFactorFor)无网络,可单测。
-import { fetchBillboardRows, fetchSeatNetByDate } from './moneyflow'
+import { fetchBillboardDay, fetchSeatNetByDate } from './moneyflow'
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -79,10 +79,11 @@ export async function buildLhbIndex(
         index.set(date, saved)
         return
       }
-      const [rows, seats] = await Promise.all([
-        fetchBillboardRows(date),
+      const [day, seats] = await Promise.all([
+        fetchBillboardDay(date),
         institutional ? fetchSeatNetByDate(date) : Promise.resolve(new Map()),
       ])
+      const rows = day.rows
       const m = new Map<string, LhbDay>()
       for (const r of rows) {
         const s = seats.get(r.code)
@@ -104,7 +105,8 @@ export async function buildLhbIndex(
         })
       }
       index.set(date, m)
-      if (institutional && m.size > 0) writeLhbDaySnapshot(date, m)
+      // 交易所备胎不落因子快照：下次构建会重试东财，避免把降级净额冻成正式因子。
+      if (institutional && m.size > 0 && day.source === 'eastmoney') writeLhbDaySnapshot(date, m)
     } catch {
       index.set(date, new Map()) // 取数失败给空,不阻塞其余日期
     } finally {

@@ -9,8 +9,10 @@
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { toSecids } from './emQuotes'
-import { classifySeat } from '../config/hotMoneySeats'
+import { classifySeat, type SeatClass } from '../config/hotMoneySeats'
 import { fetchIndexKline } from './ashare'
+import { clearExchangeLhbCache, fetchExchangeLhb, type ExchangeLhbDay } from './exchangeLhb'
+import { todayShanghai } from '../lib/time'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -67,6 +69,8 @@ export interface DragonTigerResult {
   lastUpdated: string
   status: 'provisional' | 'complete'
   fromSnapshot?: boolean
+  /** 仅交易所备胎写入。东财主源成功时不带此字段，响应形状与原来一致。 */
+  source?: 'exchange'
 }
 
 /** 主报表聚合前的单行（个股可多次上榜，对应多条原因）。 */
@@ -131,6 +135,8 @@ export function dedupeLhbByCode(rows: RawLhbRow[]): LhbCore[] {
 export function disclosureCycleDays(reason: string): number {
   if (/连续\s*(?:三个|3个).*交易日|连续\s*3\s*个.*交易日/i.test(reason)) return 3
   if (/连续\s*(?:三十个|30个).*交易日|连续\s*30\s*个.*交易日/i.test(reason)) return 30
+  // 深交所多日累计披露写「异常期间」，不写「连续三个交易日」。
+  if (/异常期间/.test(reason)) return 3
   return 1
 }
 
@@ -388,8 +394,24 @@ function parseMainReport(date: string | undefined, data: Array<Record<string, un
   return { tradeDate, rows }
 }
 
+interface SeatAmountRow {
+  code: string
+  name: string
+  amount: number
+  reason: string
+}
+
+interface MainReport {
+  tradeDate: string
+  rows: RawLhbRow[]
+  source: 'eastmoney' | 'exchange'
+  buySeatRows: SeatAmountRow[]
+  sellSeatRows: SeatAmountRow[]
+  sseRaw: string
+}
+
 /** 东财龙虎榜主报表：给定日期取当日全部；缺省取最近交易日（响应里 max TRADE_DATE）。 */
-async function fetchMainReport(date?: string): Promise<{ tradeDate: string; rows: RawLhbRow[] }> {
+async function fetchEastMoneyMain(date?: string): Promise<{ tradeDate: string; rows: RawLhbRow[] }> {
   let lastErr: unknown
   for (const url of lhbMainReportUrls(date)) {
     try {
@@ -409,6 +431,70 @@ async function fetchMainReport(date?: string): Promise<{ tradeDate: string; rows
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('EastMoney LHB unreachable')
+}
+
+function emptySeatReport(report: { tradeDate: string; rows: RawLhbRow[] }): MainReport {
+  return { ...report, source: 'eastmoney', buySeatRows: [], sellSeatRows: [], sseRaw: '' }
+}
+
+function fromExchangeDay(day: ExchangeLhbDay): MainReport {
+  return {
+    tradeDate: day.tradeDate,
+    source: 'exchange',
+    sseRaw: day.sseRaw,
+    buySeatRows: day.buySeatRows,
+    sellSeatRows: day.sellSeatRows,
+    rows: day.rows.map((row) => ({
+      code: row.code,
+      name: row.name,
+      close: 0,
+      changePct: 0,
+      buyAmt: row.buyAmt,
+      sellAmt: row.sellAmt,
+      netAmt: row.netAmt,
+      reason: row.reason,
+    })),
+  }
+}
+
+function calendarDatesEnding(anchor: string, count: number): string[] {
+  const [year, month, day] = anchor.split('-').map(Number)
+  const dates: string[] = []
+  for (let i = 0; i < count; i++) dates.push(new Date(Date.UTC(year, month - 1, day - i)).toISOString().slice(0, 10))
+  return dates
+}
+
+/**
+ * 主源成功（含合法空榜）直接返回。三个东财主机都失败时才问沪深交易所。
+ * 未指定日期时从上海今日往回找有榜的交易日；指定日期则只查那一天。
+ */
+async function fetchMainReport(date?: string): Promise<MainReport> {
+  try {
+    return emptySeatReport(await fetchEastMoneyMain(date))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.warn('[DragonTiger] 东财主源失败，改用交易所官方:', message)
+    const dates = date ? [date] : calendarDatesEnding(todayShanghai(), 6)
+    let emptyHit: ExchangeLhbDay | null = null
+    for (const tradeDate of dates) {
+      try {
+        const day = await fetchExchangeLhb(tradeDate)
+        if (day.warnings.length) console.warn('[DragonTiger] 交易所备胎:', day.warnings.join(' | '))
+        if (day.rows.length) {
+          console.warn(
+            `[DragonTiger] 交易所备胎 ${day.tradeDate}: 深市列表 ${day.szseListed} 沪市席位块 ${day.sseListed} tlsVerified=${day.tlsVerified}`,
+          )
+          return fromExchangeDay(day)
+        }
+        emptyHit = day
+        if (date) break
+      } catch (exchangeErr) {
+        console.warn('[DragonTiger] 交易所备胎失败:', exchangeErr instanceof Error ? exchangeErr.message : exchangeErr)
+      }
+    }
+    if (emptyHit) return fromExchangeDay(emptyHit)
+    throw err instanceof Error ? err : new Error('EastMoney LHB unreachable')
+  }
 }
 
 /** 营业部明细原始行（买/卖）：一次取当日全市场。供单日分组 + 多日窗口累计复用。 */
@@ -518,10 +604,59 @@ export async function fetchTradingDates(upto?: string): Promise<string[]> {
 // ── 历史因子取数(供选股加分 + 回测，按日抓取，零展示逻辑) ────────────────
 
 /** 某交易日龙虎榜「按个股聚合的净买入」精简行(无营业部/概念)。回测/因子用。 */
-export async function fetchBillboardRows(date: string): Promise<Array<{ code: string; name: string; netAmt: number }>> {
+export async function fetchBillboardDay(date: string): Promise<{
+  rows: Array<{ code: string; name: string; netAmt: number }>
+  source: 'eastmoney' | 'exchange'
+}> {
   const main = await fetchMainReport(date)
-  return dedupeLhbByCode(main.rows.filter((r) => disclosureCycleDays(r.reason) === 1))
-    .map((s) => ({ code: s.code, name: s.name, netAmt: s.netAmt }))
+  const rows = dedupeLhbByCode(main.rows.filter((r) => disclosureCycleDays(r.reason) === 1)).map((s) => ({
+    code: s.code,
+    name: s.name,
+    netAmt: s.netAmt,
+  }))
+  return { rows, source: main.source }
+}
+
+export async function fetchBillboardRows(date: string): Promise<Array<{ code: string; name: string; netAmt: number }>> {
+  return (await fetchBillboardDay(date)).rows
+}
+
+function blankSeatNet(): SeatNet {
+  return { instBuy: 0, instSell: 0, instNet: 0, hotBuy: 0, hotSell: 0, hotNet: 0, lhasaBuy: 0, lhasaSell: 0, lhasaNet: 0 }
+}
+
+function addClassifiedSeat(out: Map<string, SeatNet>, code: string, cls: SeatClass, side: 'BUY' | 'SELL', amt: number): void {
+  if (cls !== 'inst' && cls !== 'hot' && cls !== 'lhasa') return
+  const cur = out.get(code) ?? blankSeatNet()
+  if (cls === 'inst') {
+    if (side === 'BUY') cur.instBuy += amt
+    else cur.instSell += amt
+    cur.instNet = cur.instBuy - cur.instSell
+  } else if (cls === 'hot') {
+    if (side === 'BUY') cur.hotBuy += amt
+    else cur.hotSell += amt
+    cur.hotNet = cur.hotBuy - cur.hotSell
+  } else {
+    if (side === 'BUY') cur.lhasaBuy += amt
+    else cur.lhasaSell += amt
+    cur.lhasaNet = cur.lhasaBuy - cur.lhasaSell
+  }
+  out.set(code, cur)
+}
+
+function seatNetFromExchange(day: ExchangeLhbDay): Map<string, SeatNet> {
+  const out = new Map<string, SeatNet>()
+  const sides: Array<{ rows: SeatAmountRow[]; side: 'BUY' | 'SELL' }> = [
+    { rows: day.buySeatRows, side: 'BUY' },
+    { rows: day.sellSeatRows, side: 'SELL' },
+  ]
+  for (const { rows, side } of sides) {
+    for (const row of rows) {
+      if (disclosureCycleDays(row.reason) !== 1) continue
+      addClassifiedSeat(out, row.code, classifySeat(row.name), side, row.amount)
+    }
+  }
+  return out
 }
 
 /** 某交易日各类席位(机构专用 / 游资)的按个股净买入(买-卖)。
@@ -541,6 +676,7 @@ export interface SeatNet {
 
 export async function fetchSeatNetByDate(date: string): Promise<Map<string, SeatNet>> {
   const out = new Map<string, SeatNet>()
+  let eastMoneyOk = false
   const sides: Array<{ side: 'BUY' | 'SELL'; report: string; col: 'BUY' | 'SELL' }> = [
     { side: 'BUY', report: 'RPT_BILLBOARD_DAILYDETAILSBUY', col: 'BUY' },
     { side: 'SELL', report: 'RPT_BILLBOARD_DAILYDETAILSSELL', col: 'SELL' },
@@ -553,36 +689,26 @@ export async function fetchSeatNetByDate(date: string): Promise<Map<string, Seat
         `&filter=(TRADE_DATE='${date}')`
       const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
       if (!res.ok) continue
+      eastMoneyOk = true
       const json = (await res.json()) as any
       const data: any[] = json.result?.data ?? []
       for (const d of data) {
         if (disclosureCycleDays(String(d.EXPLANATION ?? '')) !== 1) continue
-        const cls = classifySeat(String(d.OPERATEDEPT_NAME ?? ''))
-        if (cls !== 'inst' && cls !== 'hot' && cls !== 'lhasa') continue // 普通营业部/北向 不计
         const code = String(d.SECURITY_CODE ?? '')
         if (!code) continue
-        const amt = Number(d[col]) || 0
-        const cur = out.get(code) ?? { instBuy: 0, instSell: 0, instNet: 0, hotBuy: 0, hotSell: 0, hotNet: 0, lhasaBuy: 0, lhasaSell: 0, lhasaNet: 0 }
-        if (cls === 'inst') {
-          if (side === 'BUY') cur.instBuy += amt
-          else cur.instSell += amt
-          cur.instNet = cur.instBuy - cur.instSell
-        } else if (cls === 'hot') {
-          if (side === 'BUY') cur.hotBuy += amt
-          else cur.hotSell += amt
-          cur.hotNet = cur.hotBuy - cur.hotSell
-        } else {
-          if (side === 'BUY') cur.lhasaBuy += amt
-          else cur.lhasaSell += amt
-          cur.lhasaNet = cur.lhasaBuy - cur.lhasaSell
-        }
-        out.set(code, cur)
+        addClassifiedSeat(out, code, classifySeat(String(d.OPERATEDEPT_NAME ?? '')), side, Number(d[col]) || 0)
       }
     } catch {
       /* 单边失败不致命,另一边照常 */
     }
   }
-  return out
+  // 买卖明细都没拿到（主机失败/冷却），才用交易所席位。空数组是合法的「当日无机构席位」。
+  if (eastMoneyOk) return out
+  try {
+    return seatNetFromExchange(await fetchExchangeLhb(date))
+  } catch {
+    return out
+  }
 }
 
 /** 兼容旧接口:仅机构专用净买(内部走 fetchSeatNetByDate)。 */
@@ -616,7 +742,7 @@ function loadDailySnapshot(date: string): DragonTigerResult | null {
       ...raw,
       window: 1,
       windowDates: [date],
-      status: date < shanghaiDateStr() ? 'complete' : raw.status,
+      status: date < shanghaiDateStr() && raw.source !== 'exchange' ? 'complete' : raw.status,
       fromSnapshot: true,
     }
   } catch {
@@ -642,12 +768,17 @@ function writeDailySnapshot(result: DragonTigerResult): void {
   try {
     mkdirSync(SNAPSHOT_DIR, { recursive: true })
     const previous = loadDailySnapshot(result.tradeDate)
+    // 已归档的东财快照不被备胎覆盖。备胎只在没有主源快照时落盘，下次请求仍会先重试东财。
+    if (previous && previous.source !== 'exchange' && result.source === 'exchange') return
     const fingerprint = (r: DragonTigerResult) =>
       [...r.buy, ...r.sell]
         .map((x) => `${x.code}:${Math.round(x.buyAmt)}:${Math.round(x.sellAmt)}`)
         .sort()
         .join('|')
-    if (result.tradeDate < shanghaiDateStr() || (previous && fingerprint(previous) === fingerprint(result))) {
+    if (
+      result.source !== 'exchange' &&
+      (result.tradeDate < shanghaiDateStr() || (previous && fingerprint(previous) === fingerprint(result)))
+    ) {
       result.status = 'complete'
     }
     const clean = { ...result, fromSnapshot: undefined }
@@ -663,21 +794,30 @@ async function attachConcepts<T extends { code: string }>(stocks: T[]): Promise<
   return stocks.map((s, i) => ({ ...s, concepts: lists[i] ?? [] }))
 }
 
-/** 当日榜（window=1）：含主要买/卖营业部 + 概念。 */
+function writeSseRaw(date: string, raw: string): void {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  try {
+    mkdirSync(SNAPSHOT_DIR, { recursive: true })
+    writeFileSync(join(SNAPSHOT_DIR, `lhb-sse-${date}.txt`), raw)
+  } catch (err) {
+    console.warn('[DragonTiger] SSE raw write failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/** 当日榜（window=1）：含主要买/卖营业部 + 概念。东财成功时席位和概念仍走原请求。 */
 async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
   if (date && date < shanghaiDateStr()) {
     const saved = loadDailySnapshot(date)
-    if (saved) return saved
+    if (saved && saved.source !== 'exchange') return saved
   }
   const main = await fetchMainReport(date)
   const tradeDate = main.tradeDate
   const aggregated = dedupeLhbByCode(main.rows)
 
-  const [buySeats, sellSeats, withConcepts] = await Promise.all([
-    fetchSeats(tradeDate, 'BUY'),
-    fetchSeats(tradeDate, 'SELL'),
-    attachConcepts(aggregated),
-  ])
+  const [buySeats, sellSeats, withConcepts] =
+    main.source === 'exchange'
+      ? [groupSeatsByCode(main.buySeatRows), groupSeatsByCode(main.sellSeatRows), aggregated.map((s) => ({ ...s, concepts: [] as string[] }))]
+      : await Promise.all([fetchSeats(tradeDate, 'BUY'), fetchSeats(tradeDate, 'SELL'), attachConcepts(aggregated)])
 
   const stocks: LhbStock[] = withConcepts.map((s) => ({
     ...s,
@@ -687,6 +827,11 @@ async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
   }))
 
   const result = assemble(tradeDate, [tradeDate], 1, stocks, stocks)
+  if (main.source === 'exchange') {
+    result.source = 'exchange'
+    result.status = 'provisional'
+    writeSseRaw(tradeDate, main.sseRaw)
+  }
   writeDailySnapshot(result)
   return result
 }
@@ -706,12 +851,17 @@ async function buildWindow(date: string | undefined, window: number): Promise<Dr
   const display = [...buyAll.slice(0, WINDOW_TOP_N), ...sellAll.slice(0, WINDOW_TOP_N)]
   const displayCodes = new Set(display.map((s) => s.code))
 
-  // 营业部窗口累计:逐日取全市场买/卖席位原始行 → 只留展示个股 → 跨窗口同营业部累加金额取 top N。
-  const [buyRowsDays, sellRowsDays, withConcepts] = await Promise.all([
-    Promise.all(dates.map((d) => fetchSeatRows(d, 'BUY'))),
-    Promise.all(dates.map((d) => fetchSeatRows(d, 'SELL'))),
-    attachConcepts(display),
-  ])
+  // 营业部窗口累计:东财日走原明细；备胎日用交易所席位，不再打已经失败的东财。
+  const exchangeDay = perDay.some((day) => day.source === 'exchange')
+  const buyRowsDays = await Promise.all(
+    perDay.map((day) => (day.source === 'exchange' ? day.buySeatRows : fetchSeatRows(day.tradeDate, 'BUY'))),
+  )
+  const sellRowsDays = await Promise.all(
+    perDay.map((day) => (day.source === 'exchange' ? day.sellSeatRows : fetchSeatRows(day.tradeDate, 'SELL'))),
+  )
+  const withConcepts = exchangeDay && perDay.every((day) => day.source === 'exchange')
+    ? display.map((s) => ({ ...s, concepts: [] as string[] }))
+    : await attachConcepts(display)
   const buySeatMap = groupSeatsByCode(buyRowsDays.flat().filter((r) => displayCodes.has(r.code)))
   const sellSeatMap = groupSeatsByCode(sellRowsDays.flat().filter((r) => displayCodes.has(r.code)))
 
@@ -720,7 +870,12 @@ async function buildWindow(date: string | undefined, window: number): Promise<Dr
     buySeats: buySeatMap.get(s.code) ?? [],
     sellSeats: sellSeatMap.get(s.code) ?? [],
   }))
-  return assemble(dates[0], dates, window as 3 | 5, stocks, aggregated)
+  const result = assemble(dates[0], dates, window as 3 | 5, stocks, aggregated)
+  if (perDay.some((day) => day.source === 'exchange')) {
+    result.source = 'exchange'
+    result.status = 'provisional'
+  }
+  return result
 }
 
 /** 把个股拆 买/卖 两列、算汇总与概念 chips。`summaryFrom` 用全量聚合（不受展示截断影响）。 */
@@ -799,7 +954,8 @@ export async function fetchDragonTiger(date?: string, window = 1): Promise<Drago
   // 空榜不缓存:buildWindow 在交易日历取数失败时返回 emptyResult,若按历史
   // 长缓存(24h)存下,这个日期×窗口的榜单会整天空白;交易日真实榜单不会为空。
   if (data.buy.length + data.sell.length > 0) {
-    const ttl = !date || data.tradeDate === shanghaiDateStr() ? LATEST_TTL : HISTORICAL_TTL
+    // 备胎结果短缓存，东财恢复后下一次刷新就能回到主源。
+    const ttl = data.source === 'exchange' || !date || data.tradeDate === shanghaiDateStr() ? LATEST_TTL : HISTORICAL_TTL
     cache.set(key, { data, expires: Date.now() + ttl })
   }
   return data
@@ -809,4 +965,5 @@ export function clearMoneyFlowCache(): void {
   cache.clear()
   conceptCache.clear()
   datesCache.clear()
+  clearExchangeLhbCache()
 }

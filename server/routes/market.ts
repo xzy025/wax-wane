@@ -16,6 +16,7 @@ import { fetchDragonTiger, fetchTradingDates, clearMoneyFlowCache } from '../ser
 import { clearNewsFlashCache } from '../services/newsFlash'
 import { clearResearchCache } from '../services/research'
 import { resetFeishuCooldown } from '../services/feishuSync'
+import { resetReportPullCooldown } from '../services/reportPull'
 import { clearHoldingsTACache } from '../services/holdingsTA'
 import { clearLimitLadderCache } from '../services/limitLadder'
 import { getStrategy } from '../strategy/loader'
@@ -61,6 +62,7 @@ const cacheClearers: Record<string, () => void> = {
   'intel-research': () => {
     clearResearchCache()
     resetFeishuCooldown()
+    resetReportPullCooldown()
   },
   'holdings-ta': clearHoldingsTACache,
   ladder: clearLimitLadderCache,
