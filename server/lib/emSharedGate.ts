@@ -77,7 +77,9 @@ function withLock<T>(lockPath: string, fn: () => T): T {
       } catch {
         // Another process released or stole the stale lock.
       }
-      if (Date.now() - start > 8_000) throw new Error('East Money shared rate-limit lock timed out')
+      if (Date.now() - start > 8_000) {
+        throw new Error('East Money shared rate-limit lock timed out', { cause: err })
+      }
       sleepSync(10)
     }
   }
