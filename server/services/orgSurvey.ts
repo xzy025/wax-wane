@@ -154,11 +154,13 @@ export async function fetchRecentOrgSurvey(fromDate: string): Promise<Map<string
   const RECENT_MAX_PAGES = 40
   const byCode = new Map<string, SurveyEvent[]>()
   let page = 1
+  let sawOkPage = false
   while (page <= RECENT_MAX_PAGES) {
     let json: any
     try {
       const res = await emFetch(url(page), { headers: EM_HEADERS, timeoutMs: 12000 })
       if (!res.ok) break
+      sawOkPage = true
       json = await res.json()
     } catch (err) {
       console.warn('[OrgSurvey] 近期调研取数失败(用已取继续):', err instanceof Error ? err.message : err)
@@ -187,6 +189,8 @@ export async function fetchRecentOrgSurvey(fromDate: string): Promise<Map<string
   for (const [code, events] of byCode) out.set(code, aggregateSurvey(events))
   // 空结果不缓存:第 1 页就取数失败时 out 为空,缓存会让"机构调研"因子
   // 静默失效 30 分钟(近几日全市场调研真实为空的情况不存在)。
+  // 失败也不返回空 Map，避免调用方把故障画成一张空榜。
+  if (out.size === 0 && !sawOkPage) throw new Error('机构调研暂时不可用')
   if (out.size > 0) recentCache.set(fromDate, { data: out, expires: Date.now() + RECENT_TTL })
   return out
 }

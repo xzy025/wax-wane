@@ -4,6 +4,7 @@
 import { withDeadline } from '../lib/deadline'
 import { EM_HEADERS, SINA_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { staleSourceQuality } from '../lib/lastGood'
 import { fetchWithProxy } from '../lib/llm'
 import { createCache, sessionTtl } from '../lib/cache'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
@@ -1771,6 +1772,7 @@ export async function fetchAShareData(): Promise<AShareData> {
 }
 
 async function fetchAShareDataFresh(): Promise<AShareData> {
+  const previous = ashareCache.peek()
   // Indices prefer Tencent. Limit-up pools stay on East Money, with Sina as their fallback.
   // NOTE: highs analysis (per-stock kline scan) is intentionally NOT here — it is
   // slow and lives behind its own /api/highs endpoint so it can never delay or
@@ -1795,6 +1797,10 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   const limitDown = limitDownResult.status === 'fulfilled' ? limitDownResult.value : null
   const promo = promoResult.status === 'fulfilled' ? promoResult.value : null
   const volume = volumeResult.status === 'fulfilled' ? volumeResult.value : null
+  const keptLimitUp = !limitUp && previous?.limitUpStocks != null
+  const keptLimitDown = !limitDown && previous?.limitDownStocks != null
+  const keptPromotion = !promo && previous?.promotionRate != null
+  const keptVolume = !volume && previous?.volumeHistory != null
   const limitUpError = limitUpResult.status === 'rejected' ? errorMessage(limitUpResult.reason) : 'limit-up pool unavailable'
   const limitDownError = limitDownResult.status === 'rejected' ? errorMessage(limitDownResult.reason) : 'limit-down pool unavailable'
   const promotionError = promoResult.status === 'rejected' ? errorMessage(promoResult.reason) : 'promotion data unavailable'
@@ -1822,43 +1828,52 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
         receivedAt,
         warnings: breadth.warnings,
       }),
-    limitUp: limitUp
-      ? component('limitUp', limitUp.source, limitUp.source === 'eastmoney' ? 'full' : 'degraded', limitUp.warnings)
-      : unavailableComponent('limitUp', 'eastmoney+sina', limitUpError, { asOf, receivedAt }),
-    limitDown: limitDown
-      ? component('limitDown', limitDown.source, limitDown.source === 'eastmoney' ? 'full' : 'degraded', limitDown.warnings)
-      : unavailableComponent('limitDown', 'eastmoney+sina', limitDownError, { asOf, receivedAt }),
-    promotion: promo
-      ? component('promotion', 'eastmoney', 'full')
-      : unavailableComponent('promotion', 'eastmoney', promotionError, { asOf, receivedAt }),
-    volume: volume
-      ? component(
-        'volume',
-        volume.source,
-        volume.source === 'eastmoney' ? 'full' : 'degraded',
-        volume.warnings,
-        volume.derived,
-      )
-      : unavailableComponent('volume', 'eastmoney+sina', volumeError, { asOf, receivedAt }),
+    limitUp: keptLimitUp
+      ? staleSourceQuality('limitUp', previous?.quality.limitUp.source ?? 'eastmoney', previous?.quality.limitUp, limitUpError)
+      : limitUp
+        ? component('limitUp', limitUp.source, limitUp.source === 'eastmoney' ? 'full' : 'degraded', limitUp.warnings)
+        : unavailableComponent('limitUp', 'eastmoney+sina', limitUpError, { asOf, receivedAt }),
+    limitDown: keptLimitDown
+      ? staleSourceQuality('limitDown', previous?.quality.limitDown.source ?? 'eastmoney', previous?.quality.limitDown, limitDownError)
+      : limitDown
+        ? component('limitDown', limitDown.source, limitDown.source === 'eastmoney' ? 'full' : 'degraded', limitDown.warnings)
+        : unavailableComponent('limitDown', 'eastmoney+sina', limitDownError, { asOf, receivedAt }),
+    promotion: keptPromotion
+      ? staleSourceQuality('promotion', 'eastmoney', previous?.quality.promotion, promotionError)
+      : promo
+        ? component('promotion', 'eastmoney', 'full')
+        : unavailableComponent('promotion', 'eastmoney', promotionError, { asOf, receivedAt }),
+    volume: keptVolume
+      ? staleSourceQuality('volume', previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volume, volumeError)
+      : volume
+        ? component(
+          'volume',
+          volume.source,
+          volume.source === 'eastmoney' ? 'full' : 'degraded',
+          volume.warnings,
+          volume.derived,
+        )
+        : unavailableComponent('volume', 'eastmoney+sina', volumeError, { asOf, receivedAt }),
   }
   const totalTurnoverParts = ['000001', '399001'].map((code) => breadth.indices.find((index) => index.code === code)?.turnover)
-  const totalTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
+  const freshTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
     ? totalTurnoverParts.reduce((sum, value) => sum + value, 0)
     : null
+  const totalTurnover = freshTurnover == null && keptVolume ? previous?.totalTurnover ?? null : freshTurnover
 
   const data: AShareData = {
     indices: breadth.indices,
-    limitUpCount: limitUp?.data.count ?? null,
-    limitDownCount: limitDown?.data.count ?? null,
-    limitUpStocks: limitUp?.data.stocks ?? null,
-    limitDownStocks: limitDown?.data.stocks ?? null,
+    limitUpCount: keptLimitUp ? previous?.limitUpCount ?? null : limitUp?.data.count ?? null,
+    limitDownCount: keptLimitDown ? previous?.limitDownCount ?? null : limitDown?.data.count ?? null,
+    limitUpStocks: keptLimitUp ? previous?.limitUpStocks ?? null : limitUp?.data.stocks ?? null,
+    limitDownStocks: keptLimitDown ? previous?.limitDownStocks ?? null : limitDown?.data.stocks ?? null,
     advance: breadth.advance,
     decline: breadth.decline,
     flat: breadth.flat,
-    promotionRate: promo?.rate ?? null,
-    promotedCount: promo?.promoted ?? null,
-    promotionTotal: promo?.total ?? null,
-    volumeHistory: volume?.rows ?? null,
+    promotionRate: keptPromotion ? previous?.promotionRate ?? null : promo?.rate ?? null,
+    promotedCount: keptPromotion ? previous?.promotedCount ?? null : promo?.promoted ?? null,
+    promotionTotal: keptPromotion ? previous?.promotionTotal ?? null : promo?.total ?? null,
+    volumeHistory: keptVolume ? previous?.volumeHistory ?? null : volume?.rows ?? null,
     // Two-market total = Shanghai Composite (000001) + Shenzhen Component (399001).
     // ChiNext (399006) is a subset of Shenzhen, so it is excluded to avoid double counting.
     totalTurnover,

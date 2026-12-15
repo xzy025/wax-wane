@@ -63,6 +63,11 @@ export interface CacheOptions<T> {
   /** Optional label for logging. */
   name?: string
   /**
+   * Annotate the previous success when a refresh throws. The timestamp is left
+   * unchanged, so the next get retries instead of treating the marked copy as fresh.
+   */
+  onStale?: (value: T, error: unknown) => T
+  /**
    * Durable cold-start value (e.g. last on-disk snapshot). Used in two places:
    *   1. Lazy seed — on the first get() when memory is empty, so a cold cache
    *      can serve without any upstream call (survives restarts).
@@ -143,7 +148,9 @@ export function createCache<T>(opts: CacheOptions<T>): Cache<T> {
             if (opts.name) {
               console.warn(`[${opts.name}] refresh failed, serving stale cache:`, err)
             }
-            return value
+            const served = opts.onStale ? opts.onStale(value, err) : value
+            value = served
+            return served
           }
           // No in-memory value: fall back to the durable snapshot (e.g. on-disk)
           // so a cold cache + dead upstream (after midnight / rate-limited) still

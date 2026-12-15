@@ -524,6 +524,15 @@ async function fetchRotationFresh(
 
 // 结果按 分类|长窗|短窗 分别缓存(共享 closesCache,切窗口免重取日线)。
 const resultCaches = new Map<string, Cache<RotationResult>>()
+function markRotationUnavailable(value: RotationResult): RotationResult {
+  if (value.sourceLabel.includes('暂时不可用')) return value
+  return {
+    ...value,
+    sourceLabel: `${value.sourceLabel}（源暂时不可用，沿用 ${value.asof} 的上次成功结果）`,
+    quality: { ...value.quality, degraded: true },
+  }
+}
+
 function cacheFor(category: RotationCategory, longWin: number, shortWin: number): Cache<RotationResult> {
   const key = `${category}|${longWin}|${shortWin}`
   let c = resultCaches.get(key)
@@ -532,6 +541,7 @@ function cacheFor(category: RotationCategory, longWin: number, shortWin: number)
       name: `Rotation:${key}`,
       ttl: sessionTtl(120_000, 30 * 60_000),
       fetcher: () => fetchRotationFresh(category, longWin, shortWin),
+      onStale: (value) => markRotationUnavailable(value),
     })
     resultCaches.set(key, c)
   }

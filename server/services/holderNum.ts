@@ -75,7 +75,15 @@ async function fetchChunk(codes: string[]): Promise<HolderNumByCode> {
 
 // 逐 code 缓存(键极少=榜单代码,季度级数据 TTL 给足;防长跑进程无界增长设上限清空)。
 const TTL = sessionTtl(30 * 60_000, 12 * 60 * 60_000)
-const cache = new Map<string, { badge: HolderNumBadge; expires: number }>()
+const cache = new Map<string, { badge: HolderNumBadge; expires: number; receivedAt: string }>()
+let sourceStatus: { sourceStatus: 'live' | 'unavailable' | 'none'; dataTime: string | null; reason?: string } = {
+  sourceStatus: 'none',
+  dataTime: null,
+}
+
+export function holderNumAvailability(): { sourceStatus: 'live' | 'unavailable' | 'none'; dataTime: string | null; reason?: string } {
+  return { ...sourceStatus }
+}
 
 /** 批量取最新一期股东户数:code → 徽标。命中缓存的 code 不重取;首片失败 throw(调用方降级),
  *  后续片失败用已取部分(与 liftBan 翻页同款半途容错)。查无行的 code 静默缺席(新股/停牌口径)。 */
@@ -94,16 +102,36 @@ export async function fetchHolderNums(codes: string[]): Promise<HolderNumByCode>
     try {
       got = await fetchChunk(chunks[i])
     } catch (err) {
-      if (i === 0 && out.size === 0) throw err // 一行都没有=真失败,交调用方降级
-      console.warn(`[HolderNum] 第 ${i + 1}/${chunks.length} 片取数失败,用已取 ${out.size} 只继续:`, err instanceof Error ? err.message : err)
+      const reason = err instanceof Error ? err.message : String(err)
+      if (i === 0 && out.size === 0) {
+        const stale = new Map<string, HolderNumBadge>()
+        let dataTime: string | null = null
+        for (const code of codes) {
+          const hit = cache.get(code)
+          if (!hit) continue
+          stale.set(code, hit.badge)
+          if (!dataTime || hit.receivedAt < dataTime) dataTime = hit.receivedAt
+        }
+        if (stale.size > 0) {
+          sourceStatus = { sourceStatus: 'unavailable', dataTime, reason }
+          console.warn(`[HolderNum] 取数失败，沿用 ${dataTime} 的成功结果:`, reason)
+          return stale
+        }
+        sourceStatus = { sourceStatus: 'unavailable', dataTime: null, reason }
+        throw err
+      }
+      console.warn(`[HolderNum] 第 ${i + 1}/${chunks.length} 片取数失败,用已取 ${out.size} 只继续:`, reason)
+      sourceStatus = { sourceStatus: 'unavailable', dataTime: sourceStatus.dataTime, reason }
       break
     }
     const expires = Date.now() + TTL()
+    const receivedAt = new Date().toISOString()
     for (const [code, badge] of got) {
       out.set(code, badge)
       if (cache.size > 4096) cache.clear()
-      cache.set(code, { badge, expires })
+      cache.set(code, { badge, expires, receivedAt })
     }
   }
+  if (out.size > 0) sourceStatus = { sourceStatus: 'live', dataTime: new Date().toISOString() }
   return out
 }

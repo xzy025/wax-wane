@@ -3,6 +3,9 @@
 //
 // 取数:复用 moneyflow 的日采集包；展示和因子不重复存同一份源数据。
 // 关联 [[screener-feature]] [[board-sectors-feature]]。纯聚合(lhbFactorFor)无网络,可单测。
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { fetchLhbFactorDay } from './moneyflow'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
@@ -22,6 +25,10 @@ export interface LhbDay {
   lhasaBuyAmt?: number
   lhasaSellAmt?: number
   lhasaNet?: number // 拉萨系净买入，正值作为散户集中买入风险
+  /** verified 缺省。legacy/exchange 来自旧快照或交易所备胎，不是 capture-v3。 */
+  quality?: 'verified' | 'legacy' | 'exchange'
+  /** 这些字段没有完整性证据，聚合时不计入机构/游资天数。 */
+  incomplete?: Array<'inst' | 'hot' | 'lhasa'>
 }
 
 /** date(YYYY-MM-DD) → code → LhbDay。 */
@@ -46,6 +53,117 @@ interface BuildLhbIndexOptions {
   /** @deprecated Kept for callers; factor calculation may not bypass the shared capture. */
   force?: boolean
   onProgress?: (done: number, total: number) => void
+  /** 测试注入。默认读 docs/moneyflow 下已有的 factor-v2 与 lhb 日快照，不联网。 */
+  snapshotDir?: string
+}
+
+const DEFAULT_SNAPSHOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'moneyflow')
+const INCOMPLETE_SEATS: Array<'inst' | 'hot' | 'lhasa'> = ['inst', 'hot', 'lhasa']
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function legacyRow(value: unknown): LhbDay | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const net = finite(row.net)
+  if (net == null) return null
+  const num = (key: string) => finite(row[key]) ?? 0
+  const instNet = num('instNet')
+  const hotNet = num('hotNet')
+  return {
+    net,
+    instBuyAmt: num('instBuyAmt'),
+    instSellAmt: num('instSellAmt'),
+    instNet,
+    instBuy: row.instBuy === true || instNet > 0,
+    hotBuyAmt: num('hotBuyAmt'),
+    hotSellAmt: num('hotSellAmt'),
+    hotNet,
+    hotBuy: row.hotBuy === true || hotNet > 0,
+    lhasaBuyAmt: num('lhasaBuyAmt'),
+    lhasaSellAmt: num('lhasaSellAmt'),
+    lhasaNet: num('lhasaNet'),
+    quality: 'legacy',
+    incomplete: [...INCOMPLETE_SEATS],
+  }
+}
+
+function mapFromEntries(entries: Array<[string, LhbDay]>): Map<string, LhbDay> | null {
+  if (!entries.length) return null
+  return new Map(entries)
+}
+
+/** 旧 factor-v2 是按股聚合的净额。席位完整性无法复核，席位字段标为不完整。 */
+function fromFactorSnapshot(raw: unknown): Map<string, LhbDay> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const entries: Array<[string, LhbDay]> = []
+  for (const [code, value] of Object.entries(raw)) {
+    if (!/^\d{6}$/.test(code)) continue
+    const row = legacyRow(value)
+    if (row) entries.push([code, row])
+  }
+  return mapFromEntries(entries)
+}
+
+function stockRows(value: unknown): Array<{ code: string; netAmt: number }> {
+  if (!Array.isArray(value)) return []
+  const rows: Array<{ code: string; netAmt: number }> = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as { code?: unknown; netAmt?: unknown }
+    if (typeof row.code !== 'string' || !/^\d{6}$/.test(row.code)) continue
+    const netAmt = finite(row.netAmt)
+    if (netAmt == null) continue
+    rows.push({ code: row.code, netAmt })
+  }
+  return rows
+}
+
+/**
+ * 已落盘的展示快照或交易所备胎。空榜不当成已验证的空日。
+ * 买卖席位若只是展示用 topN，不能当成完整分类，席位字段标为不完整。
+ */
+function fromDailySnapshot(raw: unknown, date: string): Map<string, LhbDay> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as { tradeDate?: unknown; source?: unknown; buy?: unknown; sell?: unknown }
+  if (rec.tradeDate !== date) return null
+  const quality = rec.source === 'exchange' ? 'exchange' : 'legacy'
+  const entries: Array<[string, LhbDay]> = []
+  const seen = new Set<string>()
+  for (const row of [...stockRows(rec.buy), ...stockRows(rec.sell)]) {
+    if (seen.has(row.code)) continue
+    seen.add(row.code)
+    entries.push([row.code, {
+      net: row.netAmt,
+      instNet: 0,
+      instBuy: false,
+      hotNet: 0,
+      hotBuy: false,
+      quality,
+      incomplete: [...INCOMPLETE_SEATS],
+    }])
+  }
+  return mapFromEntries(entries)
+}
+
+/**
+ * capture-v3 缺失时，只读本机已有的 factor-v2 或 lhb 日快照。
+ * 不访问东财，也不为了补历史去打交易所。
+ */
+export function loadRecoveredLhbDay(date: string, snapshotDir = DEFAULT_SNAPSHOT_DIR): Map<string, LhbDay> | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+  return fromFactorSnapshot(readJson(join(snapshotDir, `factor-v2-${date}.json`)))
+    ?? fromDailySnapshot(readJson(join(snapshotDir, `lhb-${date}.json`)), date)
 }
 
 /** 受限并发 map(保序)。 */
@@ -65,7 +183,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) =
 /**
  * 扫描一组交易日,构建 龙虎榜索引(date → code → LhbDay)。
  * institutional=false 仅派生全口径净买，复用同一份已验证采集。
- * 缺日不插入索引；只有已验证空榜才有一个空 Map。旧 factor-v2 不具备买卖席位完整性证据。
+ * 缺日不插入索引；只有已验证空榜才有一个空 Map。
+ * capture-v3 没有的日期，改读已有 factor-v2 或 lhb 日快照，席位标为不完整。
+ * 这里不发起补拉。
  */
 export async function buildLhbIndex(
   dates: string[],
@@ -79,31 +199,22 @@ export async function buildLhbIndex(
   await mapLimit(uniqueDates, concurrency, async (date) => {
     try {
       const day = await fetchLhbFactorDay(date)
-      if (day.source !== 'eastmoney' || !day.complete) return
-      const rows = day.rows
-      const m = new Map<string, LhbDay>()
-      for (const r of rows) {
-        const s = institutional ? day.seats.get(r.code) : undefined
-        const instNet = s ? s.instNet : 0
-        const hotNet = s ? s.hotNet : 0
-        m.set(r.code, {
-          net: r.netAmt,
-          instBuyAmt: s?.instBuy ?? 0,
-          instSellAmt: s?.instSell ?? 0,
-          instNet,
-          instBuy: instNet > 0,
-          hotBuyAmt: s?.hotBuy ?? 0,
-          hotSellAmt: s?.hotSell ?? 0,
-          hotNet,
-          hotBuy: hotNet > 0,
-          lhasaBuyAmt: s?.lhasaBuy ?? 0,
-          lhasaSellAmt: s?.lhasaSell ?? 0,
-          lhasaNet: s?.lhasaNet ?? 0,
-        })
+      if (day.source === 'eastmoney' && day.complete) {
+        index.set(date, rowsFromDay(day, institutional))
+        return
       }
-      index.set(date, m)
+      // 交易所备胎有行才收录，空响应不是已验证空榜。席位覆盖与东财主表不是同一口径。
+      if (day.source === 'exchange' && day.rows.length) {
+        const rows = rowsFromDay(day, institutional)
+        for (const row of rows.values()) {
+          row.quality = 'exchange'
+          row.incomplete = [...INCOMPLETE_SEATS]
+        }
+        index.set(date, rows)
+      }
     } catch {
-      // A missing date is not a valid empty day; continue with the other dates.
+      const recovered = loadRecoveredLhbDay(date, opts.snapshotDir)
+      if (recovered) index.set(date, recovered)
     } finally {
       done++
       opts.onProgress?.(done, uniqueDates.length)
@@ -112,9 +223,48 @@ export async function buildLhbIndex(
   return index
 }
 
+function rowsFromDay(
+  day: { rows: Array<{ code: string; netAmt: number }>; seats: Map<string, { instBuy?: number; instSell?: number; instNet?: number; hotBuy?: number; hotSell?: number; hotNet?: number; lhasaBuy?: number; lhasaSell?: number; lhasaNet?: number }> },
+  institutional: boolean,
+): Map<string, LhbDay> {
+  const m = new Map<string, LhbDay>()
+  for (const r of day.rows) {
+    const s = institutional ? day.seats.get(r.code) : undefined
+    const instNet = s?.instNet ?? 0
+    const hotNet = s?.hotNet ?? 0
+    m.set(r.code, {
+      net: r.netAmt,
+      instBuyAmt: s?.instBuy ?? 0,
+      instSellAmt: s?.instSell ?? 0,
+      instNet,
+      instBuy: instNet > 0,
+      hotBuyAmt: s?.hotBuy ?? 0,
+      hotSellAmt: s?.hotSell ?? 0,
+      hotNet,
+      hotBuy: hotNet > 0,
+      lhasaBuyAmt: s?.lhasaBuy ?? 0,
+      lhasaSellAmt: s?.lhasaSell ?? 0,
+      lhasaNet: s?.lhasaNet ?? 0,
+    })
+  }
+  return m
+}
+
 /** Callers can reject partial windows instead of treating a missing day as no signal. */
 export function lhbMissingDates(index: LhbIndex, windowDates: string[]): string[] {
   return [...new Set(windowDates)].filter((date) => !index.has(date))
+}
+
+/** Dates present only through an incomplete legacy or exchange recovery. */
+export function lhbIncompleteDates(index: LhbIndex, windowDates: string[]): string[] {
+  return [...new Set(windowDates)].filter((date) => {
+    const day = index.get(date)
+    if (!day) return false
+    for (const row of day.values()) {
+      if (row.incomplete?.length || (row.quality != null && row.quality !== 'verified')) return true
+    }
+    return false
+  })
 }
 
 /**
@@ -134,11 +284,11 @@ export function lhbFactorFor(code: string, windowDates: string[], index: LhbInde
     if (!day) continue
     onDays++
     netSum += day.net
-    if (day.instBuy) {
+    if (!day.incomplete?.includes('inst') && day.instBuy) {
       instDays++
       instNetSum += day.instNet
     }
-    if (day.hotBuy) {
+    if (!day.incomplete?.includes('hot') && day.hotBuy) {
       hotDays++
       hotNetSum += day.hotNet
     }
