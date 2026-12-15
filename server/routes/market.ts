@@ -12,7 +12,7 @@ import { clearDailyReviewCache } from '../services/dailyReview'
 import { clearOrgSurveyBoardCache } from '../services/orgSurveyBoard'
 import { clearRotationCache } from '../services/rotation'
 import { clearRotationTempoCache } from '../services/rotationTempo'
-import { fetchDragonTiger, fetchTradingDates, clearMoneyFlowCache } from '../services/moneyflow'
+import { fetchDragonTiger, fetchTradingDates, refreshMoneyFlowBoard } from '../services/moneyflow'
 import { clearNewsFlashCache } from '../services/newsFlash'
 import { clearResearchCache } from '../services/research'
 import { resetFeishuCooldown } from '../services/feishuSync'
@@ -39,7 +39,7 @@ const cacheClearers: Record<string, () => void> = {
   sentiment: clearSentimentCache,
   macro: clearMacroCache,
   themes: clearThemesCache,
-  moneyflow: clearMoneyFlowCache,
+  moneyflow: refreshMoneyFlowBoard,
   screener: () => strategyPanels()?.clearScreenerCache?.(),
   'screener-forward': () => strategyPanels()?.clearScreenerForwardCache?.(),
   'market-structure': clearMarketStructureCache,

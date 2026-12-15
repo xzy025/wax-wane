@@ -1,6 +1,6 @@
 import { todayShanghai } from '../lib/time'
 import { isTradingDayAt, shanghaiClockAt } from './tradingCalendar'
-import { clearMoneyFlowCache, fetchDragonTiger } from './moneyflow'
+import { refreshMoneyFlowBoard, fetchDragonTiger } from './moneyflow'
 import { getStrategy } from '../strategy/loader'
 import { buildLhbIndex } from './lhbHistory'
 
@@ -19,7 +19,7 @@ let lastRunKey = ''
 let moneyFlowScheduler: ReturnType<typeof setInterval> | null = null
 /** 抓取今日已发布的龙虎榜，写单日展示快照与机构席位因子快照。 */
 export async function refreshMoneyFlowSnapshot(): Promise<boolean> {
-  clearMoneyFlowCache()
+  refreshMoneyFlowBoard()
   const result = await fetchDragonTiger(undefined, 1)
   const today = todayShanghai()
   if (result.tradeDate !== today || result.buy.length + result.sell.length === 0) {
@@ -27,6 +27,11 @@ export async function refreshMoneyFlowSnapshot(): Promise<boolean> {
     return false
   }
 
+  // 回退、旧快照与不完整榜不作为新的观测，也不立即重试同一组失败请求。
+  if (result.fromSnapshot || result.archiveError || result.quality !== 'verified') {
+    console.warn('[DragonTiger] 今日主榜或两侧席位尚未完整，等待下次调度')
+    return false
+  }
   await buildLhbIndex([today], { institutional: true, concurrency: 1, force: true })
   getStrategy()?.panels?.clearInstitutionAccumCache?.()
   const { clearHotListCache } = await import('./hotlist')

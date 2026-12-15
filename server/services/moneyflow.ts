@@ -2,7 +2,7 @@
 //   当日全部数据 = 3 类东财请求：
 //     1) 主报表 RPT_DAILYBILLBOARD_DETAILSNEW（按日期取，按个股聚合）→ 净买入/成交额/上榜原因
 //     2) 营业部明细 RPT_BILLBOARD_DAILYDETAILS{BUY,SELL}（各一次取全市场当日 ~510 行）→ 主要买/卖营业部
-//     3) 逐股 push2 slist/get（spt=3，个股所属板块）→ 概念标签（过滤掉风格/统计板，并发 8）
+//     3) 逐股 push2 slist/get（spt=3，个股所属板块）→ 概念标签（限时、限量补齐；多日榜只读缓存）
 //   3日/5日：取「截至所选日期的最近 N 个交易日」各日主报表，按个股累计净额 + 上榜天数 + 营业部（跨窗口同营业部累加金额取 top N）。
 //   结果组织为「主力在买什么(净流入) / 主力在卖什么(净流出)」两列卡片 + 4 个汇总 + 概念计数。
 //   按 交易日×窗口 缓存：历史日期不可变长缓存，当日短缓存。概念另按 code 缓存（跨日期/窗口复用）。
@@ -13,13 +13,16 @@ import { classifySeat, type SeatClass } from '../config/hotMoneySeats'
 import { fetchIndexKline } from './ashare'
 import { clearExchangeLhbCache, fetchExchangeLhb, type ExchangeLhbDay } from './exchangeLhb'
 import { todayShanghai } from '../lib/time'
+import { loadLhbCapture, saveLhbCapture, type LhbCapture } from './lhbCapture'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 
 const TOP_SEATS = 3 // 每只票主要买/卖营业部保留前 N
 const MAX_CONCEPTS = 3 // 每只票概念标签保留前 N
-const CONCEPT_CONCURRENCY = 8 // 逐股概念抓取并发上限
+const CONCEPT_CONCURRENCY = 2
+const CONCEPT_MAX_MISSES = 8 // 单次日榜最多为 8 只股票补标签，不随上榜数量放大
+const CONCEPT_BUDGET_MS = 4_000 // 仅约束可选标签，主榜、席位的超时独立
 
 // ── 数据结构 ─────────────────────────────────────────────
 
@@ -69,6 +72,10 @@ export interface DragonTigerResult {
   lastUpdated: string
   status: 'provisional' | 'complete'
   fromSnapshot?: boolean
+  /** 组件齐备不代表已结算；降级/旧展示数据不能用作回测输入。 */
+  quality?: 'verified' | 'partial' | 'legacy'
+  observedAt?: string
+  archiveError?: boolean
   /** 仅交易所备胎写入。东财主源成功时不带此字段，响应形状与原来一致。 */
   source?: 'exchange'
 }
@@ -356,13 +363,29 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
   return out
 }
 
+// 相同业务请求只共享解析后的数据（不要复用只能读一次的 Response）。
+// 不缓存失败；刷新清除已完成的结果，但不拆散仍在执行中的请求。
+function singleFlight<Args extends unknown[], R>(
+  keyOf: (...args: Args) => string,
+  fetcher: (...args: Args) => Promise<R>,
+): (...args: Args) => Promise<R> {
+  const pending = new Map<string, Promise<R>>()
+  return (...args: Args) => {
+    const key = keyOf(...args)
+    const current = pending.get(key)
+    if (current) return current
+    const task = fetcher(...args).finally(() => pending.delete(key))
+    pending.set(key, task)
+    return task
+  }
+}
+
 // ── 上游抓取 ─────────────────────────────────────────────
 
-/** Same report, existing East Money hosts. HTTPS datacenter-web first; the old plain-HTTP URL last. */
+/** 仅使用 HTTPS；明文响应不可作为历史归档输入。 */
 const LHB_MAIN_BASES = [
   'https://datacenter-web.eastmoney.com/api/data/v1/get',
   'https://datacenter.eastmoney.com/securities/api/data/v1/get',
-  'http://datacenter-web.eastmoney.com/api/data/v1/get',
 ] as const
 
 /** 东财龙虎榜主报表 URL。一个主机 HTTP 500 时换已在仓库里使用的另一个主机。 */
@@ -408,24 +431,75 @@ interface MainReport {
   buySeatRows: SeatAmountRow[]
   sellSeatRows: SeatAmountRow[]
   sseRaw: string
+  mainVerified?: boolean
+  observedAt?: string // 仅校验成功且齐备的三份组件拥有观测时间
+  fromArchive?: boolean
+  archiveError?: boolean
+}
+
+interface EmPage {
+  success?: boolean
+  code?: number | string
+  result?: { data?: Record<string, unknown>[]; count?: number | string; pages?: number | string }
+}
+
+function numeric(value: unknown): boolean {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value))
+}
+
+function pageComplete(page: EmPage, size: number): boolean {
+  const { data, count, pages } = page.result ?? {}
+  if (!Array.isArray(data)) return false
+  // 无总数/页数证明的响应可供 UI 展示，但不能判为完整历史。
+  if (count == null && pages == null) return false
+  return data.length <= size && (count == null || Number(count) === data.length) &&
+    (pages == null || Number(pages) === 1)
+}
+
+function usableRows(page: EmPage): Record<string, unknown>[] {
+  const rows = page?.result?.data
+  if (page?.success === false || (page?.code != null && Number(page.code) !== 0) || !Array.isArray(rows)) {
+    throw new Error('Invalid EastMoney LHB payload')
+  }
+  if (!rows.length && Number(page.result?.count) > 0) throw new Error('Missing EastMoney LHB rows')
+  return rows
+}
+
+function validText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function validCode(row: Record<string, unknown>): boolean {
+  return /^\d{6}$/.test(String(row.SECURITY_CODE ?? ''))
 }
 
 /** 东财龙虎榜主报表：给定日期取当日全部；缺省取最近交易日（响应里 max TRADE_DATE）。 */
-async function fetchEastMoneyMain(date?: string): Promise<{ tradeDate: string; rows: RawLhbRow[] }> {
+async function fetchEastMoneyMain(date?: string) {
   let lastErr: unknown
   for (const url of lhbMainReportUrls(date)) {
     try {
-      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
+      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000, cache: 'no-store' })
       if (!res.ok) {
         lastErr = new Error(`EastMoney LHB HTTP ${res.status}`)
         continue
       }
-      const json = (await res.json()) as any
-      if (!Array.isArray(json?.result?.data)) {
-        lastErr = new Error('EastMoney LHB payload missing data')
-        continue
+      const json = (await res.json()) as EmPage
+      const data = usableRows(json)
+      const parsed = parseMainReport(date, data)
+      const day = parsed.tradeDate
+      const times = data.map((d) => String(d.TRADE_DATE ?? '').slice(0, 10))
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || (date && times.some((d) => d !== date))) {
+        throw new Error('Unexpected EastMoney LHB trade date')
       }
-      return parseMainReport(date, json.result.data as Array<Record<string, unknown>>)
+      // 最新榜按日期倒序，只有已看到更早一天，或整页完整，才能证明第一日未被截断。
+      const crossed = !date && times.some((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < day) &&
+        times.every((d, i) => i === 0 || d <= times[i - 1])
+      const mainVerified = (crossed || pageComplete(json, 1000)) && data.every((r, i) =>
+        times[i] !== day || (validCode(r) && validText(r.SECURITY_NAME_ABBR) && validText(r.EXPLANATION) &&
+          numeric(r.CLOSE_PRICE) && numeric(r.CHANGE_RATE) && numeric(r.BILLBOARD_NET_AMT) &&
+          numeric(r.BILLBOARD_BUY_AMT) && Number(r.BILLBOARD_BUY_AMT) >= 0 &&
+          numeric(r.BILLBOARD_SELL_AMT) && Number(r.BILLBOARD_SELL_AMT) >= 0))
+      return { ...parsed, mainVerified }
     } catch (err) {
       lastErr = err
     }
@@ -465,10 +539,35 @@ function calendarDatesEnding(anchor: string, count: number): string[] {
 }
 
 /**
- * 主源成功（含合法空榜）直接返回。三个东财主机都失败时才问沪深交易所。
+ * 主源成功（含合法空榜）直接返回。东财 HTTPS 主机都失败时才问沪深交易所。
  * 未指定日期时从上海今日往回找有榜的交易日；指定日期则只查那一天。
  */
-async function fetchMainReport(date?: string): Promise<MainReport> {
+const fetchMainReport = singleFlight((date?: string) => date ?? 'latest', loadMainReport)
+
+// 缓存已校验的原始组件而非 top3 展示列表。上限防止多年回填撑大进程内存。
+const recentDays = new Map<string, { day: MainReport; expires: number }>()
+function rememberDay(key: string, day: MainReport) {
+  recentDays.delete(key)
+  if (recentDays.size >= 32) recentDays.delete(recentDays.keys().next().value ?? '')
+  recentDays.set(key, { day, expires: Date.parse(day.observedAt ?? '') + LATEST_TTL })
+}
+
+function archivedDay(date: string): MainReport | null {
+  const saved = date < shanghaiDateStr() ? loadLhbCapture(date) : null
+  if (!saved || saved.tradeDate !== date) return null
+  return {
+    tradeDate: date, rows: saved.main, source: 'eastmoney', buySeatRows: saved.buy, sellSeatRows: saved.sell,
+    sseRaw: '', mainVerified: true, observedAt: saved.observedAt, fromArchive: true,
+  }
+}
+
+async function loadMainReport(date?: string): Promise<MainReport> {
+  const hit = recentDays.get(date ?? 'latest')
+  if (hit && hit.expires > Date.now()) return hit.day
+  if (date) {
+    const saved = archivedDay(date)
+    if (saved) return saved
+  }
   try {
     return emptySeatReport(await fetchEastMoneyMain(date))
   } catch (err) {
@@ -479,6 +578,7 @@ async function fetchMainReport(date?: string): Promise<MainReport> {
     for (const tradeDate of dates) {
       try {
         const day = await fetchExchangeLhb(tradeDate)
+        if (day.tradeDate !== tradeDate) continue
         if (day.warnings.length) console.warn('[DragonTiger] 交易所备胎:', day.warnings.join(' | '))
         if (day.rows.length) {
           console.warn(
@@ -497,50 +597,86 @@ async function fetchMainReport(date?: string): Promise<MainReport> {
   }
 }
 
-/** 营业部明细原始行（买/卖）：一次取当日全市场。供单日分组 + 多日窗口累计复用。 */
-async function fetchSeatRows(
-  date: string,
-  side: 'BUY' | 'SELL',
-): Promise<Array<{ code: string; name: string; amount: number; cycleDays: number }>> {
+// 只获取一次未截断、未合并的席位行，展示与回测各自选择口径。
+const fetchSeatRows = singleFlight((date: string, side: 'BUY' | 'SELL') => date + ':' + side, loadSeatRows)
+
+async function loadSeatRows(date: string, side: 'BUY' | 'SELL'): Promise<{ rows: SeatAmountRow[]; verified: boolean }> {
   try {
-    const reportName = side === 'BUY' ? 'RPT_BILLBOARD_DAILYDETAILSBUY' : 'RPT_BILLBOARD_DAILYDETAILSSELL'
-    const amountCol = side === 'BUY' ? 'BUY' : 'SELL'
     const url =
-      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=${reportName}` +
-      `&columns=SECURITY_CODE,OPERATEDEPT_NAME,EXPLANATION,${amountCol}&source=WEB&client=WEB&pageNumber=1&pageSize=2000` +
-      `&filter=(TRADE_DATE='${date}')`
-    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
-    if (!res.ok) return []
-    const json = (await res.json()) as any
-    const data: any[] = json.result?.data ?? []
-    return dedupeSeatRows(
-      data.map((d) => ({
-        code: d.SECURITY_CODE,
-        name: d.OPERATEDEPT_NAME,
-        amount: Number(d[amountCol]) || 0,
-        cycleDays: disclosureCycleDays(String(d.EXPLANATION ?? '')),
-      })),
-    )
+      'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_BILLBOARD_DAILYDETAILS' + side +
+      '&columns=TRADE_DATE,SECURITY_CODE,OPERATEDEPT_NAME,EXPLANATION,' + side +
+      "&source=WEB&client=WEB&pageNumber=1&pageSize=2000&filter=(TRADE_DATE='" + date + "')"
+    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000, cache: 'no-store' })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const json = (await res.json()) as EmPage
+    const data = usableRows(json)
+    const rows: SeatAmountRow[] = []
+    for (const row of data) {
+      if (String(row.TRADE_DATE ?? '').slice(0, 10) !== date || !validCode(row) ||
+          !validText(row.OPERATEDEPT_NAME) || !numeric(row[side]) || Number(row[side]) < 0 ||
+          !validText(row.EXPLANATION)) throw new Error('Invalid EastMoney seat row')
+      rows.push({
+        code: String(row.SECURITY_CODE), name: String(row.OPERATEDEPT_NAME),
+        amount: Number(row[side]), reason: String(row.EXPLANATION),
+      })
+    }
+    return { rows, verified: pageComplete(json, 2000) && rows.length > 0 }
   } catch (err) {
-    console.warn(`[DragonTiger] ${side} seat fetch failed:`, err instanceof Error ? err.message : err)
-    return []
+    console.warn('[DragonTiger] ' + side + ' seat fetch failed:', err instanceof Error ? err.message : err)
+    return { rows: [], verified: false }
   }
 }
 
-/** 营业部明细（买入或卖出）：一次取当日全市场，按个股分组返回 top 营业部。 */
-async function fetchSeats(date: string, side: 'BUY' | 'SELL'): Promise<Map<string, Seat[]>> {
-  return groupSeatsByCode(await fetchSeatRows(date, side))
+function coversMain(main: RawLhbRow[], seats: SeatAmountRow[]): boolean {
+  const key = (r: { code: string; reason: string }) => r.code + ':' + disclosureCycleDays(r.reason)
+  const expected = new Set(main.map(key))
+  const actual = new Set(seats.map(key))
+  return expected.size === actual.size && [...expected].every((code) => actual.has(code))
+}
+
+const completeDay = singleFlight((main: MainReport) => main.tradeDate + ':' + main.source, async (main) => {
+  if (main.observedAt || main.source !== 'eastmoney' || !main.rows.length) return main
+  const date = main.tradeDate
+  const [buy, sell] = await Promise.all([fetchSeatRows(date, 'BUY'), fetchSeatRows(date, 'SELL')])
+  const day: MainReport = { ...main, buySeatRows: buy.rows, sellSeatRows: sell.rows }
+  if (!main.mainVerified || !buy.verified || !sell.verified ||
+      !coversMain(main.rows, buy.rows) || !coversMain(main.rows, sell.rows)) return day
+  day.observedAt = new Date().toISOString()
+  const capture: LhbCapture = {
+    tradeDate: date, observedAt: day.observedAt, main: day.rows, buy: buy.rows, sell: sell.rows,
+  }
+  try {
+    saveLhbCapture(capture)
+  } catch (err) {
+    day.archiveError = true
+    console.warn('[DragonTiger] capture write failed:', err instanceof Error ? err.message : err)
+  }
+  rememberDay(date, day)
+  return day
+})
+
+const fetchFullDay = singleFlight((date?: string) => date ?? 'latest', async (date?: string) => {
+  const main = await fetchMainReport(date)
+  if (main.observedAt) return main
+  const day = await completeDay(main)
+  if (!date && day.observedAt) rememberDay('latest', day)
+  return day
+})
+
+function displaySeats(day: MainReport, side: 'BUY' | 'SELL') {
+  const rows = side === 'BUY' ? day.buySeatRows : day.sellSeatRows
+  return day.source === 'exchange' ? rows : dedupeSeatRows(rows)
 }
 
 /** 单只个股的概念标签：push2 slist 取所属板块（data.diff 为对象非数组），过滤后取前 N。 */
-async function fetchConcepts(code: string): Promise<string[]> {
+async function fetchConcepts(code: string, signal: AbortSignal): Promise<string[]> {
   try {
     const secid = toSecids(code)[0]
     if (!secid) return []
     const url =
       `https://push2.eastmoney.com/api/qt/slist/get?spt=3&fltt=2&invt=2&fid=f3&po=1&pn=1&pz=100` +
       `&secid=${secid}&fields=f12,f14`
-    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 6000 })
+    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 6000, signal })
     if (!res.ok) return []
     const json = (await res.json()) as any
     const diff = json.data?.diff
@@ -559,17 +695,12 @@ interface ConceptEntry {
 const conceptCache = new Map<string, ConceptEntry>()
 const CONCEPT_TTL = 12 * 3600_000
 
-async function fetchConceptsCached(code: string): Promise<string[]> {
+function cachedConcepts(code: string): string[] {
   const hit = conceptCache.get(code)
-  if (hit && hit.expires > Date.now()) return hit.concepts
-  const concepts = await fetchConcepts(code)
-  // 空结果不缓存(同 rotation closesCache 的守卫):fetchConcepts 把限流/网络错误
-  // 吞成 [],缓存空会让该股 12 小时无概念;真无概念的股重取一次代价可忽略。
-  if (concepts.length > 0) conceptCache.set(code, { concepts, expires: Date.now() + CONCEPT_TTL })
-  return concepts
+  return hit && hit.expires > Date.now() ? hit.concepts : []
 }
 
-// 交易日历缓存（按 upto 键）：供 N 日窗口取数 + 前端日历屏蔽非交易日。
+// 交易日历缓存（统一读取沪深 300，upto 在本地过滤）：供 N 日窗口取数 + 前端日历屏蔽非交易日。
 interface DatesEntry {
   dates: string[]
   expires: number
@@ -583,14 +714,21 @@ const DATES_TTL = 30 * 60_000
  * 使长窗口被静默截短。
  */
 export async function fetchTradingDates(upto?: string): Promise<string[]> {
-  const key = upto ?? 'latest'
+  const dates = await fetchAllTradingDates()
+  return dates.filter((d) => !upto || d <= upto)
+}
+
+const fetchAllTradingDates = singleFlight(() => 'latest', loadTradingDates)
+
+async function loadTradingDates(): Promise<string[]> {
+  const key = 'latest'
   const hit = datesCache.get(key)
   if (hit && hit.expires > Date.now()) return hit.dates
   try {
     const bars = await fetchIndexKline('1.000300', 320)
     const dates = bars
       .map((b) => b.date)
-      .filter((d) => d && (!upto || d <= upto))
+      .filter((d) => d)
       .sort((a, b) => (a < b ? 1 : -1))
     // 空日历=上游异常(龙虎榜交易日不可能为空),不缓存,下次调用重试。
     if (dates.length > 0) datesCache.set(key, { dates, expires: Date.now() + DATES_TTL })
@@ -608,7 +746,10 @@ export async function fetchBillboardDay(date: string): Promise<{
   rows: Array<{ code: string; name: string; netAmt: number }>
   source: 'eastmoney' | 'exchange'
 }> {
-  const main = await fetchMainReport(date)
+  return billboardDay(await fetchMainReport(date))
+}
+
+function billboardDay(main: MainReport) {
   const rows = dedupeLhbByCode(main.rows.filter((r) => disclosureCycleDays(r.reason) === 1)).map((s) => ({
     code: s.code,
     name: s.name,
@@ -644,7 +785,7 @@ function addClassifiedSeat(out: Map<string, SeatNet>, code: string, cls: SeatCla
   out.set(code, cur)
 }
 
-function seatNetFromExchange(day: ExchangeLhbDay): Map<string, SeatNet> {
+function seatNetFromDay(day: MainReport): Map<string, SeatNet> {
   const out = new Map<string, SeatNet>()
   const sides: Array<{ rows: SeatAmountRow[]; side: 'BUY' | 'SELL' }> = [
     { rows: day.buySeatRows, side: 'BUY' },
@@ -660,7 +801,7 @@ function seatNetFromExchange(day: ExchangeLhbDay): Map<string, SeatNet> {
 }
 
 /** 某交易日各类席位(机构专用 / 游资)的按个股净买入(买-卖)。
- *  注意:不能复用 fetchSeats(它按金额截 top3,机构/游资席位可能被截掉)——这里在截断前
+ *  注意:不能复用展示榜(它按金额截 top3,机构/游资席位可能被截掉)——这里在截断前
  *  直接对每行席位按 classifySeat 分类(沪深股通=北向不计),按 code 汇总 机构 + 游资 两类。 */
 export interface SeatNet {
   instBuy: number
@@ -674,41 +815,23 @@ export interface SeatNet {
   lhasaNet: number
 }
 
+export async function fetchLhbFactorDay(date: string) {
+  const today = shanghaiDateStr()
+  // 缺失旧包不触发批量联网，更不能将回填时间伪装为历史发布时间。
+  const day = date === today ? await fetchFullDay(date) : archivedDay(date)
+  if (!day) throw new Error('No verified LHB capture for ' + date)
+  const complete = day.source === 'eastmoney' && day.tradeDate === date && !!day.observedAt
+  return {
+    ...billboardDay(day),
+    seats: complete || day.source === 'exchange' ? seatNetFromDay(day) : new Map<string, SeatNet>(),
+    complete,
+    observedAt: day.observedAt,
+  }
+}
+
 export async function fetchSeatNetByDate(date: string): Promise<Map<string, SeatNet>> {
-  const out = new Map<string, SeatNet>()
-  let eastMoneyOk = false
-  const sides: Array<{ side: 'BUY' | 'SELL'; report: string; col: 'BUY' | 'SELL' }> = [
-    { side: 'BUY', report: 'RPT_BILLBOARD_DAILYDETAILSBUY', col: 'BUY' },
-    { side: 'SELL', report: 'RPT_BILLBOARD_DAILYDETAILSSELL', col: 'SELL' },
-  ]
-  for (const { side, report, col } of sides) {
-    try {
-      const url =
-        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=${report}` +
-        `&columns=SECURITY_CODE,OPERATEDEPT_NAME,EXPLANATION,${col}&source=WEB&client=WEB&pageNumber=1&pageSize=2000` +
-        `&filter=(TRADE_DATE='${date}')`
-      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
-      if (!res.ok) continue
-      eastMoneyOk = true
-      const json = (await res.json()) as any
-      const data: any[] = json.result?.data ?? []
-      for (const d of data) {
-        if (disclosureCycleDays(String(d.EXPLANATION ?? '')) !== 1) continue
-        const code = String(d.SECURITY_CODE ?? '')
-        if (!code) continue
-        addClassifiedSeat(out, code, classifySeat(String(d.OPERATEDEPT_NAME ?? '')), side, Number(d[col]) || 0)
-      }
-    } catch {
-      /* 单边失败不致命,另一边照常 */
-    }
-  }
-  // 买卖明细都没拿到（主机失败/冷却），才用交易所席位。空数组是合法的「当日无机构席位」。
-  if (eastMoneyOk) return out
-  try {
-    return seatNetFromExchange(await fetchExchangeLhb(date))
-  } catch {
-    return out
-  }
+  const day = await fetchFullDay(date)
+  return day.observedAt || day.source === 'exchange' ? seatNetFromDay(day) : new Map()
 }
 
 /** 兼容旧接口:仅机构专用净买(内部走 fetchSeatNetByDate)。 */
@@ -723,7 +846,7 @@ export async function fetchInstitutionalNetByDate(
 
 // ── 主流程 ───────────────────────────────────────────────
 
-const WINDOW_TOP_N = 50 // 3日/5日榜每侧展示/抓概念上限（汇总仍用全量）
+const WINDOW_TOP_N = 50 // 3日/5日榜每侧展示上限（汇总仍用全量）
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SNAPSHOT_DIR = join(__dirname, '..', '..', 'docs', 'moneyflow')
 const SNAPSHOT_RE = /^lhb-(\d{4}-\d{2}-\d{2})\.json$/
@@ -737,12 +860,13 @@ function isDragonTigerResult(v: unknown): v is DragonTigerResult {
 function loadDailySnapshot(date: string): DragonTigerResult | null {
   try {
     const raw = JSON.parse(readFileSync(join(SNAPSHOT_DIR, `lhb-${date}.json`), 'utf8'))
-    if (!isDragonTigerResult(raw)) return null
+    if (!isDragonTigerResult(raw) || raw.tradeDate !== date) return null
     return {
       ...raw,
       window: 1,
       windowDates: [date],
-      status: date < shanghaiDateStr() && raw.source !== 'exchange' ? 'complete' : raw.status,
+      quality: raw.quality ?? 'legacy',
+      status: raw.quality === 'verified' ? raw.status : 'provisional',
       fromSnapshot: true,
     }
   } catch {
@@ -768,6 +892,7 @@ function writeDailySnapshot(result: DragonTigerResult): void {
   try {
     mkdirSync(SNAPSHOT_DIR, { recursive: true })
     const previous = loadDailySnapshot(result.tradeDate)
+    if (previous && result.tradeDate < shanghaiDateStr()) return
     // 已归档的东财快照不被备胎覆盖。备胎只在没有主源快照时落盘，下次请求仍会先重试东财。
     if (previous && previous.source !== 'exchange' && result.source === 'exchange') return
     const fingerprint = (r: DragonTigerResult) =>
@@ -788,10 +913,54 @@ function writeDailySnapshot(result: DragonTigerResult): void {
   }
 }
 
-/** 给一批个股补上概念标签（按 code 缓存，受限并发）。 */
-async function attachConcepts<T extends { code: string }>(stocks: T[]): Promise<(T & { concepts: string[] })[]> {
-  const lists = await mapLimit(stocks, CONCEPT_CONCURRENCY, (s) => fetchConceptsCached(s.code))
-  return stocks.map((s, i) => ({ ...s, concepts: lists[i] ?? [] }))
+/** 只复用对应交易日的展示标签；不从展示快照推断金额或完整席位。 */
+function snapshotConcepts(dates: string[]): Map<string, string[]> {
+  const tags = new Map<string, string[]>()
+  for (const date of dates) {
+    const saved = loadDailySnapshot(date)
+    if (!saved || saved.tradeDate !== date || saved.source === 'exchange') continue
+    for (const row of [...saved.buy, ...saved.sell]) {
+      if (!row?.code || tags.has(row.code) || !Array.isArray(row.concepts)) continue
+      const names = row.concepts.filter((name) => typeof name === 'string' && name.length > 0)
+      if (names.length) tags.set(row.code, names.slice(0, MAX_CONCEPTS))
+    }
+  }
+  return tags
+}
+
+/** 日榜先为绝对净额大的股票补标签；不让一批逐股请求拖垮整张榜。
+ *  到期后即使请求还在队列也先返回已有标签；后续 worker 不再发起新请求。
+ *  只将非空结果写进短期标签缓存。标签不参与金额、席位、因子与归档判定。 */
+async function attachConcepts(stocks: LhbCore[], tradeDate: string, allowLive: boolean) {
+  const saved = snapshotConcepts([tradeDate])
+  const labels = (code: string) => saved.get(code) ?? (allowLive ? cachedConcepts(code) : [])
+  const targets = stocks
+    .filter((s) => allowLive && !labels(s.code).length)
+    .sort((a, b) => Math.abs(b.netAmt) - Math.abs(a.netAmt))
+    .slice(0, CONCEPT_MAX_MISSES)
+  if (targets.length) {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        resolve()
+      }, CONCEPT_BUDGET_MS)
+    })
+    try {
+      const work = mapLimit(targets, CONCEPT_CONCURRENCY, async ({ code }) => {
+        if (controller.signal.aborted || cachedConcepts(code).length) return
+        const concepts = await fetchConcepts(code, controller.signal)
+        if (!controller.signal.aborted && concepts.length) {
+          conceptCache.set(code, { concepts, expires: Date.now() + CONCEPT_TTL })
+        }
+      })
+      await Promise.race([work, expired])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return stocks.map((s) => ({ ...s, concepts: labels(s.code) }))
 }
 
 function writeSseRaw(date: string, raw: string): void {
@@ -806,18 +975,23 @@ function writeSseRaw(date: string, raw: string): void {
 
 /** 当日榜（window=1）：含主要买/卖营业部 + 概念。东财成功时席位和概念仍走原请求。 */
 async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
-  if (date && date < shanghaiDateStr()) {
+  // 新原始归档优先；旧展示快照可以回看，但不提供可回测因子。
+  const archived = date ? archivedDay(date) : null
+  if (!archived && date && date < shanghaiDateStr()) {
     const saved = loadDailySnapshot(date)
     if (saved && saved.source !== 'exchange') return saved
   }
-  const main = await fetchMainReport(date)
+  const main = archived ?? await fetchFullDay(date)
   const tradeDate = main.tradeDate
   const aggregated = dedupeLhbByCode(main.rows)
+  // 主源合法空榜不需要再取两侧席位；交易所空榜仍由原有分支处理。
+  if (main.source === 'eastmoney' && !aggregated.length) return emptyResult(tradeDate)
 
-  const [buySeats, sellSeats, withConcepts] =
-    main.source === 'exchange'
-      ? [groupSeatsByCode(main.buySeatRows), groupSeatsByCode(main.sellSeatRows), aggregated.map((s) => ({ ...s, concepts: [] as string[] }))]
-      : await Promise.all([fetchSeats(tradeDate, 'BUY'), fetchSeats(tradeDate, 'SELL'), attachConcepts(aggregated)])
+  const buySeats = groupSeatsByCode(displaySeats(main, 'BUY'))
+  const sellSeats = groupSeatsByCode(displaySeats(main, 'SELL'))
+  const withConcepts = main.source === 'exchange'
+    ? aggregated.map((s) => ({ ...s, concepts: [] as string[] }))
+    : await attachConcepts(aggregated, tradeDate, !date || tradeDate === shanghaiDateStr())
 
   const stocks: LhbStock[] = withConcepts.map((s) => ({
     ...s,
@@ -827,41 +1001,50 @@ async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
   }))
 
   const result = assemble(tradeDate, [tradeDate], 1, stocks, stocks)
+  if (main.archiveError) result.archiveError = true
+  result.quality = main.observedAt ? 'verified' : 'partial'
+  if (main.observedAt) result.observedAt = result.lastUpdated = main.observedAt
+  else result.status = 'provisional'
+  if (main.fromArchive) {
+    result.fromSnapshot = true
+    return result
+  }
   if (main.source === 'exchange') {
     result.source = 'exchange'
     result.status = 'provisional'
     writeSseRaw(tradeDate, main.sseRaw)
   }
-  writeDailySnapshot(result)
+  if (!main.archiveError && (main.observedAt || main.source === 'exchange')) writeDailySnapshot(result)
   return result
 }
 
 /** N 日窗口榜（window=3/5）：累计净额 + 上榜天数 + 概念 + 营业部（窗口累计）。 */
 async function buildWindow(date: string | undefined, window: number): Promise<DragonTigerResult> {
-  const anchor = date ?? (await fetchMainReport()).tradeDate
+  const latest = date ? undefined : await fetchFullDay()
+  const anchor = date ?? latest?.tradeDate ?? shanghaiDateStr()
   const dates = (await fetchTradingDates(anchor)).slice(0, window)
-  if (dates.length === 0) return emptyResult(date ?? shanghaiDateStr())
+  if (dates.length === 0) return { ...emptyResult(anchor), window: window as 3 | 5, quality: 'partial' }
 
-  const perDay = await Promise.all(dates.map((d) => fetchMainReport(d)))
+  const perDay = await Promise.all(dates.map((d) => latest?.tradeDate === d ? latest : fetchFullDay(d)))
   const aggregated = aggregateWindow(perDay.map((p) => ({ date: p.tradeDate, rows: dedupeLhbByCode(p.rows) })))
 
-  // 汇总用全量；展示/抓概念每侧截 top N（5 日 unique 可能数百只）。
+  // 汇总用全量；展示每侧截 top N（5 日 unique 可能数百只）。
   const buyAll = aggregated.filter((s) => s.netAmt > 0)
   const sellAll = aggregated.filter((s) => s.netAmt < 0).sort((a, b) => a.netAmt - b.netAmt)
   const display = [...buyAll.slice(0, WINDOW_TOP_N), ...sellAll.slice(0, WINDOW_TOP_N)]
   const displayCodes = new Set(display.map((s) => s.code))
 
   // 营业部窗口累计:东财日走原明细；备胎日用交易所席位，不再打已经失败的东财。
-  const exchangeDay = perDay.some((day) => day.source === 'exchange')
-  const buyRowsDays = await Promise.all(
-    perDay.map((day) => (day.source === 'exchange' ? day.buySeatRows : fetchSeatRows(day.tradeDate, 'BUY'))),
-  )
-  const sellRowsDays = await Promise.all(
-    perDay.map((day) => (day.source === 'exchange' ? day.sellSeatRows : fetchSeatRows(day.tradeDate, 'SELL'))),
-  )
-  const withConcepts = exchangeDay && perDay.every((day) => day.source === 'exchange')
-    ? display.map((s) => ({ ...s, concepts: [] as string[] }))
-    : await attachConcepts(display)
+  const buyRowsDays = perDay.map((day) => displaySeats(day, 'BUY'))
+  const sellRowsDays = perDay.map((day) => displaySeats(day, 'SELL'))
+  // 3/5 日切换不再触发多达 100 个逐股请求。日榜快照只用于可选展示标签，
+  // 不能用其 top3 席位和非零净额行代替原始数据；仅复用窗口内、同日的东财标签。
+  const tags = snapshotConcepts(perDay.filter((day) => day.source === 'eastmoney').map((day) => day.tradeDate))
+  const useCache = !date && perDay.some((day) => day.source === 'eastmoney')
+  const withConcepts = display.map((s) => ({
+    ...s,
+    concepts: tags.get(s.code) ?? (useCache ? cachedConcepts(s.code) : []),
+  }))
   const buySeatMap = groupSeatsByCode(buyRowsDays.flat().filter((r) => displayCodes.has(r.code)))
   const sellSeatMap = groupSeatsByCode(sellRowsDays.flat().filter((r) => displayCodes.has(r.code)))
 
@@ -871,6 +1054,10 @@ async function buildWindow(date: string | undefined, window: number): Promise<Dr
     sellSeats: sellSeatMap.get(s.code) ?? [],
   }))
   const result = assemble(dates[0], dates, window as 3 | 5, stocks, aggregated)
+  if (perDay.some((day) => day.archiveError)) result.archiveError = true
+  result.quality = perDay.length === window && (!latest || latest.tradeDate === dates[0]) && perDay.every((day) => day.observedAt) ? 'verified' : 'partial'
+  if (result.quality === 'partial') result.status = 'provisional'
+  if (perDay.every((day) => day.fromArchive)) result.fromSnapshot = true
   if (perDay.some((day) => day.source === 'exchange')) {
     result.source = 'exchange'
     result.status = 'provisional'
@@ -937,9 +1124,14 @@ const LATEST_TTL = 5 * 60_000
 const HISTORICAL_TTL = 24 * 3600_000
 
 /** GET /api/moneyflow?date=&window= —— 按 日期×窗口 缓存读取。 */
-export async function fetchDragonTiger(date?: string, window = 1): Promise<DragonTigerResult> {
-  const win = window === 3 || window === 5 ? window : 1
-  const key = `${date ?? 'latest'}:${win}`
+export function fetchDragonTiger(date?: string, window = 1): Promise<DragonTigerResult> {
+  return loadBoard(date, window === 3 || window === 5 ? window : 1)
+}
+
+const loadBoard = singleFlight((date: string | undefined, win: number) => (date ?? 'latest') + ':' + win, loadBoardOnce)
+
+async function loadBoardOnce(date: string | undefined, win: number): Promise<DragonTigerResult> {
+  const key = (date ?? 'latest') + ':' + win
   const hit = cache.get(key)
   if (hit && hit.expires > Date.now()) return hit.data
   let data: DragonTigerResult
@@ -955,14 +1147,28 @@ export async function fetchDragonTiger(date?: string, window = 1): Promise<Drago
   // 长缓存(24h)存下,这个日期×窗口的榜单会整天空白;交易日真实榜单不会为空。
   if (data.buy.length + data.sell.length > 0) {
     // 备胎结果短缓存，东财恢复后下一次刷新就能回到主源。
-    const ttl = data.source === 'exchange' || !date || data.tradeDate === shanghaiDateStr() ? LATEST_TTL : HISTORICAL_TTL
+    const ttl = data.quality === 'partial' ? 30_000 :
+      data.source === 'exchange' || !date || data.tradeDate === shanghaiDateStr() ? LATEST_TTL : HISTORICAL_TTL
     cache.set(key, { data, expires: Date.now() + ttl })
   }
   return data
 }
 
+/** 手动刷新和盘后轮询只重取榜单；不击穿独立 TTL 的标签、交易日历和交易所备源。 */
+export function refreshMoneyFlowBoard(): void {
+  const today = shanghaiDateStr()
+  for (const [key, entry] of cache) {
+    if (key.startsWith('latest:') || entry.data.tradeDate >= today ||
+        entry.data.quality !== 'verified' || entry.expires <= Date.now()) cache.delete(key)
+  }
+  recentDays.delete('latest')
+  recentDays.delete(shanghaiDateStr())
+}
+
 export function clearMoneyFlowCache(): void {
+  refreshMoneyFlowBoard()
   cache.clear()
+  recentDays.clear()
   conceptCache.clear()
   datesCache.clear()
   clearExchangeLhbCache()

@@ -1,15 +1,9 @@
 // 龙虎榜历史因子层 —— 把「龙虎榜净买入(尤其机构专用席位、多日连续买入)」做成可注入选股评分、
 // 可历史回测的因子。索引 = 交易日 → 个股 → 当日龙虎榜信号;因子 = 在信号日前 K 个交易日窗口内的聚合。
 //
-// 取数:复用 moneyflow 的 fetchBillboardRows(全口径净买) + fetchInstitutionalNetByDate(机构专用净买)。
+// 取数:复用 moneyflow 的日采集包；展示和因子不重复存同一份源数据。
 // 关联 [[screener-feature]] [[board-sectors-feature]]。纯聚合(lhbFactorFor)无网络,可单测。
-import { fetchBillboardDay, fetchSeatNetByDate } from './moneyflow'
-import { mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const SNAPSHOT_DIR = join(__dirname, '..', '..', 'docs', 'moneyflow')
+import { fetchLhbFactorDay } from './moneyflow'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
@@ -46,6 +40,14 @@ export interface LhbFactor {
 
 export const EMPTY_LHB_FACTOR: LhbFactor = { onDays: 0, netSum: 0, instDays: 0, instNetSum: 0, hotDays: 0, hotNetSum: 0, score01: 0 }
 
+interface BuildLhbIndexOptions {
+  institutional?: boolean
+  concurrency?: number
+  /** @deprecated Kept for callers; factor calculation may not bypass the shared capture. */
+  force?: boolean
+  onProgress?: (done: number, total: number) => void
+}
+
 /** 受限并发 map(保序)。 */
 async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)
@@ -62,31 +64,26 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) =
 
 /**
  * 扫描一组交易日,构建 龙虎榜索引(date → code → LhbDay)。
- * institutional=true(默认)时每日额外取机构专用席位净买;false 则仅全口径净买(更快,机构字段=0)。
+ * institutional=false 仅派生全口径净买，复用同一份已验证采集。
+ * 缺日不插入索引；只有已验证空榜才有一个空 Map。旧 factor-v2 不具备买卖席位完整性证据。
  */
 export async function buildLhbIndex(
   dates: string[],
-  opts: { institutional?: boolean; concurrency?: number; force?: boolean; onProgress?: (done: number, total: number) => void } = {},
+  opts: BuildLhbIndexOptions = {},
 ): Promise<LhbIndex> {
   const institutional = opts.institutional !== false
   const concurrency = opts.concurrency ?? 4
   const index: LhbIndex = new Map()
   let done = 0
-  await mapLimit(dates, concurrency, async (date) => {
+  const uniqueDates = [...new Set(dates)]
+  await mapLimit(uniqueDates, concurrency, async (date) => {
     try {
-      const saved = institutional && !opts.force ? loadLhbDaySnapshot(date) : null
-      if (saved) {
-        index.set(date, saved)
-        return
-      }
-      const [day, seats] = await Promise.all([
-        fetchBillboardDay(date),
-        institutional ? fetchSeatNetByDate(date) : Promise.resolve(new Map()),
-      ])
+      const day = await fetchLhbFactorDay(date)
+      if (day.source !== 'eastmoney' || !day.complete) return
       const rows = day.rows
       const m = new Map<string, LhbDay>()
       for (const r of rows) {
-        const s = seats.get(r.code)
+        const s = institutional ? day.seats.get(r.code) : undefined
         const instNet = s ? s.instNet : 0
         const hotNet = s ? s.hotNet : 0
         m.set(r.code, {
@@ -105,46 +102,24 @@ export async function buildLhbIndex(
         })
       }
       index.set(date, m)
-      // 交易所备胎不落因子快照：下次构建会重试东财，避免把降级净额冻成正式因子。
-      if (institutional && m.size > 0 && day.source === 'eastmoney') writeLhbDaySnapshot(date, m)
     } catch {
-      index.set(date, new Map()) // 取数失败给空,不阻塞其余日期
+      // A missing date is not a valid empty day; continue with the other dates.
     } finally {
       done++
-      opts.onProgress?.(done, dates.length)
+      opts.onProgress?.(done, uniqueDates.length)
     }
   })
   return index
 }
 
-function daySnapshotPath(date: string): string {
-  // v2 = 仅单日统计周期，排除官方连续三日累计榜，防长窗口重复计数。
-  return join(SNAPSHOT_DIR, `factor-v2-${date}.json`)
-}
-
-function loadLhbDaySnapshot(date: string): Map<string, LhbDay> | null {
-  try {
-    const raw = JSON.parse(readFileSync(daySnapshotPath(date), 'utf8')) as Record<string, LhbDay>
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    return new Map(Object.entries(raw))
-  } catch {
-    return null
-  }
-}
-
-function writeLhbDaySnapshot(date: string, rows: Map<string, LhbDay>): void {
-  try {
-    mkdirSync(SNAPSHOT_DIR, { recursive: true })
-    const json: Record<string, LhbDay> = {}
-    for (const [code, day] of rows) json[code] = day
-    writeFileSync(daySnapshotPath(date), JSON.stringify(json, null, 2))
-  } catch (err) {
-    console.warn('[LhbHistory] factor snapshot write failed:', err instanceof Error ? err.message : err)
-  }
+/** Callers can reject partial windows instead of treating a missing day as no signal. */
+export function lhbMissingDates(index: LhbIndex, windowDates: string[]): string[] {
+  return [...new Set(windowDates)].filter((date) => !index.has(date))
 }
 
 /**
  * 在给定窗口交易日内聚合某股的龙虎榜因子。windowDates 应为信号日(含)及其前若干交易日。
+ * 兼容旧聚合会跳过缺日；严格回放应先用 lhbMissingDates 检查窗口覆盖，且按观察时点选取采集版本。
  * score01(用于加分,单调):机构多日净买 > 机构单日净买 > 仅全口径净买>0 > 无榜。
  */
 export function lhbFactorFor(code: string, windowDates: string[], index: LhbIndex): LhbFactor {

@@ -46,12 +46,14 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
   const m = t.moneyflow
   const selectedDate = date || latest || getLastTradingDay()
 
-  const matchConcept = (s: LhbStock) => !concept || s.concepts.includes(concept)
+  // 概念太多会糊成墙：只保留出现 ≥2 次的共性概念作筛选 chips。
+  const conceptChips = (data?.concepts ?? []).filter((c) => c.count >= 2)
+  // 切换窗口后标签可能不全，不让已消失的筛选项把整张榜藏起来。
+  const activeConcept = conceptChips.some((c) => c.name === concept) ? concept : null
+  const matchConcept = (s: LhbStock) => !activeConcept || s.concepts.includes(activeConcept)
   const buy = (data?.buy ?? []).filter(matchConcept)
   const sell = (data?.sell ?? []).filter(matchConcept)
   const totalCount = (data?.buy.length ?? 0) + (data?.sell.length ?? 0)
-  // 概念太多会糊成墙：只保留出现 ≥2 次的共性概念作筛选 chips。
-  const conceptChips = (data?.concepts ?? []).filter((c) => c.count >= 2)
 
   const showBuy = flow !== 'outflow'
   const showSell = flow !== 'inflow'
@@ -76,6 +78,18 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
 
       <p className="muted-line">{m.hint}</p>
 
+      {data && (
+        <p className="muted-line" role="status">
+          {[
+            m.tradeDate + ' ' + data.tradeDate,
+            data.fromSnapshot && m.saved,
+            data.source === 'exchange' && m.exchange,
+            data.quality === 'partial' && m.partial,
+            data.quality === 'legacy' && m.legacy,
+            data.archiveError && m.archiveError,
+          ].filter(Boolean).join(' · ')}
+        </p>
+      )}
       {error && <div className="banner-error">{m.loadFail}</div>}
 
       <div className="dt-segs">
@@ -123,7 +137,7 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
           <div className="dt-chips">
             <button
               type="button"
-              className={`filter-chip ${concept === null ? 'active' : ''}`}
+              className={`filter-chip ${activeConcept === null ? 'active' : ''}`}
               onClick={() => setConcept(null)}
             >
               {m.conceptAll} ({totalCount})
@@ -132,8 +146,8 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
               <button
                 key={c.name}
                 type="button"
-                className={`filter-chip ${concept === c.name ? 'active' : ''}`}
-                onClick={() => setConcept(concept === c.name ? null : c.name)}
+                className={`filter-chip ${activeConcept === c.name ? 'active' : ''}`}
+                onClick={() => setConcept(activeConcept === c.name ? null : c.name)}
               >
                 {c.name} ({c.count})
               </button>

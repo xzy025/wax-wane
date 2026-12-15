@@ -48,6 +48,10 @@ export interface DragonTigerData {
   lastUpdated: string
   status?: 'provisional' | 'complete'
   fromSnapshot?: boolean
+  source?: 'exchange'
+  quality?: 'verified' | 'partial' | 'legacy'
+  observedAt?: string
+  archiveError?: boolean
 }
 
 export interface MoneyFlowResult {
@@ -84,7 +88,7 @@ export function useMoneyFlow(date?: string, window: 1 | 3 | 5 = 1): MoneyFlowRes
       if (date) params.set('date', date)
       if (window !== 1) params.set('window', String(window))
       const qs = params.toString() ? `?${params}` : ''
-      // Cold load fans out one concept fetch per stock server-side → allow 30s.
+      // Preserve a bounded client wait even when upstream requests are throttled.
       const res = await fetchWithTimeout(`/api/moneyflow${qs}`, 30_000)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const json = (await res.json()) as DragonTigerData

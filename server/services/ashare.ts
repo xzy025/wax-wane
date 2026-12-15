@@ -429,9 +429,11 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
 
 async function fetchLimitPool(type: 'up' | 'down'): Promise<{ count: number; stocks: LimitStock[] }> {
   const endpoint = type === 'up' ? 'getTopicZTPool' : 'getTopicDTPool'
+  // 这两个行情端点此前的 _ 参数只是客户端缓存破坏戳，不代表数据查询时点。
+  // 移除该戳让同日同口径请求使用统一传输缓存；保留 date，不合并不同交易日。
   // 日期参数必须是上海口径:本地 getter 在非 UTC+8 进程(如沙箱 TZ=LA)会取错日。
   const date = todayShanghai().replace(/-/g, '')
-  const url = `https://push2ex.eastmoney.com/${endpoint}?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}&_=${Date.now()}`
+  const url = `https://push2ex.eastmoney.com/${endpoint}?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
   const res = await emFetch(url, { headers: EM_HEADERS })
   if (!res.ok) throw new Error(`East Money ${endpoint}: ${res.status}`)
   const json = (await res.json()) as any
@@ -644,7 +646,7 @@ async function fetchPromotionRate(): Promise<{ rate: number; promoted: number; t
 }
 
 async function fetchLimitPoolRaw(date: string): Promise<LimitStock[]> {
-  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}&_=${Date.now()}`
+  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
   const res = await emFetch(url, { headers: EM_HEADERS })
   if (!res.ok) throw new Error(`East Money promotion pool: ${res.status}`)
   const json = (await res.json()) as any
@@ -1178,7 +1180,8 @@ export async function fetchStockKline(
       const fqt = adjustment === 'raw' || adjustment === 'none' ? 0 : adjustment === 'hfq' ? 2 : 1
       const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${period}&fqt=${fqt}&end=20500101&lmt=${count}`
       const timeoutMs = Math.min(20_000, Math.max(1000, options.timeoutMs ?? 5000))
-      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs })
+      // This path stamps a fresh observation for PIT consumers, even outside an official-close scan.
+      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs, cache: 'no-store' })
 
       if (res.ok) {
         const json = (await res.json()) as any
