@@ -87,13 +87,100 @@ describe('emFetch anonymous public JSON reuse', () => {
     expect(second.transport).toHaveBeenCalledTimes(2)
   })
 
+  it('caches the final East Money JSON after an in-family redirect and ignores an off-site redirect', async () => {
+    const redirected = (url: string) => {
+      const res = Response.json(DATA, { headers: { 'Cache-Control': 'no-cache' } })
+      Object.defineProperty(res, 'redirected', { value: true })
+      Object.defineProperty(res, 'url', { value: url })
+      return res
+    }
+    const { emFetch, transport } = setup((input) => {
+      const url = String(input)
+      const finalUrl = url.includes('f3,f14')
+        ? 'https://evil.example/api/qt/ulist.np/get'
+        : url.includes('f15')
+          ? 'https://push2delay.eastmoney.com/api/qt/ulist.np/get?secids=1.600000'
+          : 'https://82.push2.eastmoney.com/api/qt/ulist.np/get?secids=1.600000'
+      return redirected(finalUrl)
+    })
+    await emFetch(URL)
+    await emFetch(URL)
+    expect(transport).toHaveBeenCalledTimes(1)
+    const other = URL.replace('f2,f12', 'f3,f14')
+    await emFetch(other)
+    await emFetch(other)
+    expect(transport).toHaveBeenCalledTimes(3)
+
+    const delayed = URL.replace('f2,f12', 'f15')
+    await emFetch(delayed)
+    await emFetch(delayed)
+    expect(transport).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps a no-cache response for the local TTL even when Expires is already past', async () => {
+    const { emFetch, transport, debugState } = setup(() => Response.json(DATA, {
+      headers: { 'Cache-Control': 'no-cache', Expires: 'Thu, 01 Jan 1970 00:00:00 GMT' },
+    }))
+    await emFetch(URL)
+    await emFetch(URL)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(debugState().cache.hits).toBe(1)
+  })
+
+  it('stores public JSON but does not replay a session cookie', async () => {
+    const { emFetch, transport } = setup(() => Response.json(DATA, {
+      headers: { 'Set-Cookie': 'JSESSIONID=abc; HttpOnly', 'Cache-Control': 'no-cache' },
+    }))
+    const first = await emFetch(URL)
+    const second = await emFetch(URL)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(first.headers.get('set-cookie')).toBeNull()
+    expect(second.headers.get('set-cookie')).toBeNull()
+    expect(await second.json()).toEqual(DATA)
+  })
+
+  it('caches a datacenter JSON body served as text/plain without a success flag', async () => {
+    const payload = { result: { data: [{ SECURITY_CODE: '600000', TRADE_DATE: '2026-12-15' }] } }
+    const { emFetch, transport, debugState } = setup(() => new Response(JSON.stringify(payload), {
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8', 'Cache-Control': 'no-cache' },
+    }))
+    expect(await (await emFetch(REPORT)).json()).toEqual(payload)
+    expect(await (await emFetch(REPORT)).json()).toEqual(payload)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(debugState().cache.hits).toBe(1)
+  })
+
+  it('reuses JSON served as text/plain and responses marked no-cache for the local TTL', async () => {
+    const headers = {
+      'Content-Type': 'text/plain; charset=UTF-8',
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
+    }
+    const { emFetch, transport, debugState } = setup(() => new Response(JSON.stringify(DATA), { headers }))
+    const first = await emFetch(URL)
+    const second = await emFetch(URL)
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(await first.json()).toEqual(DATA)
+    expect(await second.json()).toEqual(DATA)
+    expect(debugState().cache).toMatchObject({ entries: 1, hits: 1, misses: 1 })
+  })
+
+  it('coalesces identical no-cache text/plain calls into one upstream request', async () => {
+    const { emFetch, transport } = setup(
+      () => new Response(JSON.stringify(DATA), {
+        headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'public, no-cache="X-Test"' },
+      }),
+    )
+    const outputs = await Promise.all(Array.from({ length: 10 }, () => emFetch(URL)))
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(await Promise.all(outputs.map((res) => res.json()))).toEqual(Array(10).fill(DATA))
+  })
+
   it.each<Record<string, string>>([
     { 'Cache-Control': 'no-store' },
-    { 'Cache-Control': 'public, no-cache="X-Test"' },
     { 'Cache-Control': 'private, max-age=60' },
     { 'Cache-Control': 'public, max-age=0' },
-    { Pragma: 'no-cache' },
-    { 'Set-Cookie': 'private=1234' },
+    { 'Cache-Control': 'no-cache, max-age=0' },
     { 'WWW-Authenticate': 'Basic' },
     { Vary: '*' },
     { Vary: 'X-Account' },
@@ -108,7 +195,8 @@ describe('emFetch anonymous public JSON reuse', () => {
 
   it.each([
     () => new Response('<html>blocked</html>', { headers: { 'Content-Type': 'text/html' } }),
-    () => new Response('{"truncated":', { headers: { 'Content-Type': 'application/json' } }),
+    () => new Response('<html>blocked</html>', { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-cache' } }),
+    () => new Response('{"truncated":', { headers: { 'Content-Type': 'text/plain' } }),
     () => Response.json({ rc: -1, data: DATA.data }),
     () => Response.json({ success: false, data: DATA.data }),
     () => Response.json({ data: { diff: [] } }),

@@ -1,5 +1,10 @@
 // In-process memoization of small anonymous EastMoney JSON GETs. The allowlist
 // is deliberately separate from (and much narrower than) the throttle's host check.
+// East Money often sends Cache-Control: no-cache, follows a redirect onto a
+// mirror, and on datacenter-web serves JSON as text/plain with a JSESSIONID.
+// Those public bodies are stored for the short local TTL. The stored copy does
+// not replay Set-Cookie. no-store, private, off-site redirects, and error or
+// empty risk-control bodies are not stored.
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 const bypass = new AsyncLocalStorage<true>()
@@ -66,7 +71,9 @@ const QUOTE_ROUTE = new Map<string, Route>([
 ])
 const DATA_CENTER: Route = {
   params: 'reportName columns source client sortColumns sortTypes pageSize pageNumber filter',
-  valid: (p) => p.success === true && rows(record(p.result)?.data, nonemptyRecord),
+  // Live datacenter-web JSON often omits success and is served as text/plain.
+  // An explicit failure or an empty result is not a cacheable success.
+  valid: (p) => (p.success === undefined || p.success === true) && rows(record(p.result)?.data, nonemptyRecord),
 }
 const POOL: Route = {
   params: 'ut dpt date',
@@ -173,17 +180,28 @@ function expiresAt(res: Response, receivedAt: number, ttlMs: number): number {
   if (!Number.isFinite(age) || age < 0 || !Number.isFinite(date)) return receivedAt
   const apparentAge = Math.max(age * 1_000, receivedAt - date)
   let freshness = ttlMs
+  let sawNoCache = false
+  let sawFreshness = false
   for (const directive of headers.get('cache-control')?.split(',') ?? []) {
     const token = directive.trim()
-    if (/^(?:private|no-cache|no-store)(?:\s*=|$)/i.test(token)) return receivedAt
+    // no-store and private must not be kept. no-cache only demands revalidation;
+    // the local TTL is that short revalidation window for public anonymous GETs.
+    if (/^(?:private|no-store)(?:\s*=|$)/i.test(token)) return receivedAt
+    if (/^no-cache(?:\s*=|$)/i.test(token)) {
+      sawNoCache = true
+      continue
+    }
     if (!/^(?:s-maxage|max-age)(?:\s*=|$)/i.test(token)) continue
     const maxAge = /^(?:s-maxage|max-age)\s*=\s*(?:"(\d+)"|(\d+))$/i.exec(token)
     const seconds = maxAge?.[1] ?? maxAge?.[2]
     if (seconds === undefined || !Number.isSafeInteger(Number(seconds) * 1_000)) return receivedAt
+    sawFreshness = true
     freshness = Math.min(freshness, Number(seconds) * 1_000 - apparentAge)
   }
   const expires = headers.get('expires')
-  if (expires) {
+  // no-cache responses from East Money also send Expires: 0. That is not a
+  // shorter lifetime than the local TTL unless max-age says so explicitly.
+  if (expires && !(sawNoCache && !sawFreshness)) {
     const deadline = Date.parse(expires)
     if (!Number.isFinite(deadline)) return receivedAt
     freshness = Math.min(freshness, deadline - date - apparentAge)
@@ -191,13 +209,30 @@ function expiresAt(res: Response, receivedAt: number, ttlMs: number): number {
   return receivedAt + Math.max(0, freshness)
 }
 
+function finalUrlAllowed(res: Response): boolean {
+  if (!res.redirected) return true
+  // push2 often 302s onto a numbered mirror. Cache that final JSON for the
+  // request URL. Do not keep a redirect onto push2delay or off East Money.
+  try {
+    const finalUrl = new URL(res.url)
+    const host = finalUrl.hostname
+    if (finalUrl.protocol !== 'https:') return false
+    if (/push2delay/i.test(host)) return false
+    return /(^|\.)eastmoney\.com$/.test(host) || /(^|\.)dfcfw\.com$/.test(host)
+  } catch {
+    return false
+  }
+}
+
 function responseMeta(res: Response, receivedAt: number, ttlMs: number): { meta: Metadata; expires: number } | undefined {
-  if (res.status !== 200 || res.redirected || !res.body || res.bodyUsed) return
+  if (res.status !== 200 || !finalUrlAllowed(res) || !res.body || res.bodyUsed) return
   const h = res.headers
   if (!h?.get || !h.entries) return
-  if (!/^application\/(?:json|[a-z0-9._+-]+\+json)(?:\s*;|$)/i.test(h.get('content-type') ?? '')) return
-  if (h.has('set-cookie') || h.has('set-cookie2') || h.has('www-authenticate') ||
-      h.has('proxy-authenticate') || h.has('content-range') || /\bno-cache\b/i.test(h.get('pragma') ?? '')) return
+  const contentType = h.get('content-type') ?? ''
+  const jsonType = /^application\/(?:json|[a-z0-9._+-]+\+json)(?:\s*;|$)/i.test(contentType)
+    || /^text\/plain(?:\s*;|$)/i.test(contentType)
+  if (!jsonType) return
+  if (h.has('www-authenticate') || h.has('proxy-authenticate') || h.has('content-range')) return
   const vary = h.get('vary')
   if (vary?.split(',').some((name) => !SAFE_VARY.has(name.trim().toLowerCase()))) return
   const len = h.get('content-length')
@@ -205,7 +240,15 @@ function responseMeta(res: Response, receivedAt: number, ttlMs: number): { meta:
   const expires = expiresAt(res, receivedAt, ttlMs)
   if (expires <= receivedAt) return
   return {
-    meta: { status: res.status, statusText: res.statusText, headers: [...h.entries()], url: res.url, type: res.type, redirected: res.redirected },
+    meta: {
+      status: res.status,
+      statusText: res.statusText,
+      // A public report's JSESSIONID is not part of the JSON. Do not replay it.
+      headers: [...h.entries()].filter(([name]) => !/^set-cookie2?$/i.test(name)),
+      url: res.url,
+      type: res.type,
+      redirected: res.redirected,
+    },
     expires,
   }
 }

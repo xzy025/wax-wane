@@ -6,6 +6,7 @@
 //   env 门控:FUNDRES_FUNDFLOW=0 关闭主力净流入取数(成交量排名不受影响,仍展示)。
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { createLastGood, type LastGoodSlot } from '../lib/lastGood'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { CLIST_FS } from '../config/market'
 import { toSecids } from './emQuotes'
@@ -80,7 +81,7 @@ interface RankEntry {
 const rankCache = new Map<string, RankEntry>()
 const TTL = 5 * 60_000
 
-/** 主力净流入排名 top-N:code → 排名(1-based)。供资金共振判定 + 净流入排名展示。失败/门控关 → 空 Map。 */
+/** 主力净流入排名 top-N:code → 排名(1-based)。供资金共振判定 + 净流入排名展示。门控关 → 空 Map。失败时沿用上次成功，没有上次成功则抛出。 */
 export async function fetchInflowRankTop(topN = 200): Promise<Map<string, number>> {
   if (!isFundFlowEnabled()) return new Map()
   const key = String(topN)
@@ -102,12 +103,19 @@ export async function fetchInflowRankTop(topN = 200): Promise<Map<string, number
       if (out.size >= topN) break
       if (pn < pages) await new Promise((r) => setTimeout(r, 120))
     }
-  } catch (err) {
-    console.warn('[FundFlow] 主力净流入排名取数失败(忽略):', err instanceof Error ? err.message : err)
+    if (out.size > 0) inflowGood.save(out)
+    rankCache.set(key, { data: out, expires: Date.now() + TTL })
     return out
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    const kept = inflowGood.unavailable(reason)
+    if (kept) {
+      console.warn(`[FundFlow] 主力净流入排名失败，沿用 ${kept.dataTime} 的成功结果:`, reason)
+      return kept.data
+    }
+    console.warn('[FundFlow] 主力净流入排名取数失败:', reason)
+    throw err instanceof Error ? err : new Error(reason)
   }
-  rankCache.set(key, { data: out, expires: Date.now() + TTL })
-  return out
 }
 
 /** 按候选代码批量取主力净流入「值」(f62/f184)。ulist 一次多只,分块。失败/门控关 → 空 Map。 */
@@ -137,9 +145,10 @@ export async function fetchFundFlowForCodes(codes: string[]): Promise<Map<string
   for (let i = 0; i < secids.length; i += ULIST_CHUNK) {
     const chunk = secids.slice(i, i + ULIST_CHUNK)
     let ok = false
-    for (let h = 0; h < FF_HOSTS.length && !ok; h++) {
+    const hosts = liveQuoteHosts(FF_HOSTS)
+    for (let h = 0; h < hosts.length && !ok; h++) {
       const url =
-        `https://${FF_HOSTS[h]}/api/qt/ulist.np/get?secids=${chunk.join(',')}` +
+        `https://${hosts[h]}/api/qt/ulist.np/get?secids=${chunk.join(',')}` +
         `&fields=f12,f14,f2,f3,f6,f20,f62,f184,f66,f72,f78,f84&fltt=2&invt=2&ut=${FF_UT}`
       try {
         const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
@@ -231,12 +240,19 @@ export async function fetchTurnoverRankTop(topN = 200): Promise<Map<string, Turn
       if (out.size >= topN) break
       if (pn < pages) await new Promise((r) => setTimeout(r, 120))
     }
-  } catch (err) {
-    console.warn('[FundFlow] 成交额排名取数失败(忽略):', err instanceof Error ? err.message : err)
+    if (out.size > 0) turnoverGood.save(out)
+    turnoverCache.set(key, { data: out, expires: Date.now() + TTL })
     return out
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    const kept = turnoverGood.unavailable(reason)
+    if (kept) {
+      console.warn(`[FundFlow] 成交额排名失败，沿用 ${kept.dataTime} 的成功结果:`, reason)
+      return kept.data
+    }
+    console.warn('[FundFlow] 成交额排名取数失败:', reason)
+    throw err instanceof Error ? err : new Error(reason)
   }
-  turnoverCache.set(key, { data: out, expires: Date.now() + TTL })
-  return out
 }
 
 export type FundBoardCategory = 'industry' | 'concept'
@@ -261,20 +277,29 @@ export async function fetchBoardFundFlow(category: FundBoardCategory): Promise<B
   if (hit && hit.expires > Date.now()) return hit.data
   const fs = category === 'industry' ? 'm:90+t:2' : 'm:90+t:3'
   const out: BoardFundFlowEntry[] = []
+  const hosts = liveQuoteHosts(FF_HOSTS)
+  let failed = false
   for (let pn = 1; pn <= 6; pn++) {
     let page: Record<string, unknown>[] = []
-    for (let h = 0; h < FF_HOSTS.length; h++) {
-      const url = `https://${FF_HOSTS[h]}/api/qt/clist/get?pn=${pn}&pz=${FF_PZ}&po=1&np=1&fltt=2&invt=2&ut=${FF_UT}&fid=f62&fs=${encodeURIComponent(fs)}&fields=f12,f14,f62,f184,f66,f72,f78,f84`
+    let responded = false
+    for (let h = 0; h < hosts.length; h++) {
+      const url = `https://${hosts[h]}/api/qt/clist/get?pn=${pn}&pz=${FF_PZ}&po=1&np=1&fltt=2&invt=2&ut=${FF_UT}&fid=f62&fs=${encodeURIComponent(fs)}&fields=f12,f14,f62,f184,f66,f72,f78,f84`
       try {
         const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
         if (!res.ok) continue
+        responded = true
         const json = (await res.json()) as any
         const rows = (json?.data?.diff ?? []) as Record<string, unknown>[]
         if (rows.length && rows.some((r) => finite(r.f62) != null && finite(r.f184) != null)) {
           page = rows
           break
         }
+        if (rows.length === 0) break
       } catch { /* 换镜像 */ }
+    }
+    if (!responded) {
+      failed = true
+      break
     }
     if (!page.length) break
     for (const row of page) {
@@ -287,9 +312,18 @@ export async function fetchBoardFundFlow(category: FundBoardCategory): Promise<B
     }
     if (page.length < FF_PZ) break
   }
-  if (!out.length) throw new Error(`[FundFlow] ${category} 板块资金无有效字段`)
-  boardRankCache.set(category, { data: out, expires: Date.now() + TTL })
-  return out
+  if (!failed && out.length) {
+    boardFundGood[category].save(out)
+    boardRankCache.set(category, { data: out, expires: Date.now() + TTL })
+    return out
+  }
+  const reason = `[FundFlow] ${category} 板块资金取数失败`
+  const kept = boardFundGood[category].unavailable(reason)
+  if (kept) {
+    console.warn(`${reason}，沿用 ${kept.dataTime} 的成功结果`)
+    return kept.data
+  }
+  throw new Error(reason)
 }
 
 // 板块级主力净流入(节奏表「资金回流」注记用),5 分钟缓存(整表一份,key 固定)。
@@ -302,34 +336,88 @@ export async function fetchBoardInflow(bkCodes: string[]): Promise<Map<string, n
   if (boardInflowCache.expires > Date.now()) return boardInflowCache.data
   const out = new Map<string, number>()
   const secids = bkCodes.map((c) => `90.${c}`)
+  const hosts = liveQuoteHosts(FF_HOSTS)
+  let failed = false
   for (let i = 0; i < secids.length; i += ULIST_CHUNK) {
     const chunk = secids.slice(i, i + ULIST_CHUNK)
     let ok = false
-    for (let h = 0; h < FF_HOSTS.length && !ok; h++) {
+    for (let h = 0; h < hosts.length && !ok; h++) {
       const url =
-        `https://${FF_HOSTS[h]}/api/qt/ulist.np/get?secids=${chunk.join(',')}` +
+        `https://${hosts[h]}/api/qt/ulist.np/get?secids=${chunk.join(',')}` +
         `&fields=f12,f62&fltt=2&invt=2&ut=${FF_UT}`
       try {
         const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
         if (!res.ok) throw new Error(`ulist HTTP ${res.status}`)
         const json = (await res.json()) as any
         const diff = (json?.data?.diff ?? []) as Record<string, unknown>[]
+        let wrote = false
         for (const d of diff) {
           const code = String(d.f12 ?? '')
-          if (code) out.set(code, num(d.f62))
+          const inflow = finite(d.f62)
+          // 缺失的排序字段不能写成 0，否则失败会变成一张全 0 榜。
+          if (!code || inflow == null) continue
+          out.set(code, inflow)
+          wrote = true
         }
-        ok = true
+        if (wrote) ok = true
       } catch {
         /* 试下一个镜像 */
       }
     }
-    if (!ok) console.warn('[FundFlow] 板块净流入分块取数失败(忽略该块)')
+    if (!ok) {
+      failed = true
+      console.warn('[FundFlow] 板块净流入分块取数失败')
+    }
   }
-  if (out.size > 0) {
+  if (!failed && out.size > 0) {
+    boardInflowGood.save(out)
     boardInflowCache.data = out
     boardInflowCache.expires = Date.now() + TTL
+    return out
+  }
+  const kept = boardInflowGood.unavailable('板块净流入取数失败')
+  if (kept) {
+    console.warn(`[FundFlow] 板块净流入失败，沿用 ${kept.dataTime} 的成功结果`)
+    return kept.data
   }
   return out
+}
+
+const inflowGood = createLastGood<Map<string, number>>()
+const turnoverGood = createLastGood<Map<string, TurnoverRankEntry>>()
+const boardFundGood = {
+  industry: createLastGood<BoardFundFlowEntry[]>(),
+  concept: createLastGood<BoardFundFlowEntry[]>(),
+}
+const boardInflowGood = createLastGood<Map<string, number>>()
+
+export interface FundFlowAvailability {
+  dataTime: string | null
+  sourceStatus: 'live' | 'unavailable' | 'none'
+  reason?: string
+}
+
+function availabilityOf<T>(slot: LastGoodSlot<T>): FundFlowAvailability {
+  const current = slot.current()
+  if (!current) return { dataTime: null, sourceStatus: 'none' }
+  return { dataTime: current.dataTime, sourceStatus: current.sourceStatus, reason: current.reason }
+}
+
+/** 资金流上次成功的时间和来源状态。失败时榜单沿用上次结果，而不是变成空榜或全 0。 */
+export function fundFlowAvailability(): {
+  inflowRank: FundFlowAvailability
+  turnoverRank: FundFlowAvailability
+  industryFund: FundFlowAvailability
+  conceptFund: FundFlowAvailability
+  boardInflow: FundFlowAvailability
+} {
+  return {
+    inflowRank: availabilityOf(inflowGood),
+    turnoverRank: availabilityOf(turnoverGood),
+    industryFund: availabilityOf(boardFundGood.industry),
+    conceptFund: availabilityOf(boardFundGood.concept),
+    boardInflow: availabilityOf(boardInflowGood),
+  }
 }
 
 export function clearFundFlowCache(): void {
@@ -338,4 +426,9 @@ export function clearFundFlowCache(): void {
   boardRankCache.clear()
   boardInflowCache.data = new Map()
   boardInflowCache.expires = 0
+  inflowGood.clear()
+  turnoverGood.clear()
+  boardFundGood.industry.clear()
+  boardFundGood.concept.clear()
+  boardInflowGood.clear()
 }

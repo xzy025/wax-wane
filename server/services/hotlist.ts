@@ -6,6 +6,7 @@ import { emFetch } from '../lib/emFetch'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { createCache, sessionTtl } from '../lib/cache'
 import { createComponentQuality, type DataComponentQuality } from '../market-data/dataQuality'
+import { staleSourceQuality } from '../lib/lastGood'
 import { fetchThsWebHotList, type ThsWebHotListResult } from '../market-data/providers/ths/web'
 import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
@@ -45,6 +46,17 @@ const hotListCache = createCache<HotListData>({
   name: 'HotList',
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchHotListFresh,
+  onStale: (value, err) => {
+    const reason = err instanceof Error ? err.message : String(err)
+    return {
+      ...value,
+      sourceStatus: {
+        eastmoney: staleSourceQuality('eastmoney', 'eastmoney', value.sourceStatus.eastmoney, reason),
+        ths: staleSourceQuality('ths', value.sourceStatus.ths.source, value.sourceStatus.ths, reason),
+        dragonTiger: staleSourceQuality('dragonTiger', 'dragon-tiger', value.sourceStatus.dragonTiger, reason),
+      },
+    }
+  },
 })
 
 export function clearHotListCache() {
@@ -184,8 +196,9 @@ async function fetchDragonTiger(): Promise<DragonTigerStock[]> {
       netAmt: d.netAmt,
       explain: '',
     }))
-  } catch {
-    return []
+  } catch (err) {
+    console.warn('[HotList] 龙虎榜失败:', err instanceof Error ? err.message : err)
+    throw err
   }
 }
 
@@ -197,6 +210,7 @@ export async function fetchHotList(): Promise<HotListData> {
 
 async function fetchHotListFresh(): Promise<HotListData> {
   console.log('[HotList] Fetching hot stock rankings...')
+  const previous = hotListCache.peek()
 
   const [eastmoney, ths, dragonTiger] = await Promise.allSettled([
     fetchEastMoneyHot(),
@@ -210,6 +224,10 @@ async function fetchHotListFresh(): Promise<HotListData> {
     result.status === 'rejected'
       ? result.reason instanceof Error ? result.reason.message : String(result.reason)
       : fallback
+  const emFailed = eastmoney.status === 'rejected'
+  const dtFailed = dragonTiger.status === 'rejected'
+  const keepEm = emFailed && (previous?.eastmoney.length ?? 0) > 0
+  const keepDt = dtFailed && (previous?.dragonTiger.length ?? 0) > 0
   const emDetail = eastmoney.status === 'fulfilled' ? eastmoney.value.detail : null
   const emNameWarning = emDetail === 'tencent'
     ? 'East Money quote detail unavailable; names from Tencent'
@@ -217,7 +235,9 @@ async function fetchHotListFresh(): Promise<HotListData> {
       ? 'East Money quote detail unavailable'
       : ''
   const sourceStatus = {
-    eastmoney: eastmoney.status === 'fulfilled'
+    eastmoney: keepEm
+      ? staleSourceQuality('eastmoney', 'eastmoney', previous?.sourceStatus.eastmoney, failure(eastmoney, 'EastMoney unavailable'))
+      : eastmoney.status === 'fulfilled'
       ? createComponentQuality('eastmoney', {
         source: emDetail === 'tencent' ? 'eastmoney+tencent' : 'eastmoney',
         status: emDetail === 'eastmoney' ? 'full' : 'degraded',
@@ -244,7 +264,9 @@ async function fetchHotListFresh(): Promise<HotListData> {
         warnings: [failure(ths, 'THS unavailable')],
         missingReasons: [failure(ths, 'THS unavailable')],
       }),
-    dragonTiger: dragonTiger.status === 'fulfilled'
+    dragonTiger: keepDt
+      ? staleSourceQuality('dragonTiger', 'dragon-tiger', previous?.sourceStatus.dragonTiger, failure(dragonTiger, 'Dragon tiger unavailable'))
+      : dragonTiger.status === 'fulfilled'
       ? createComponentQuality('dragonTiger', { source: 'dragon-tiger', status: 'full', asOf, receivedAt })
       : createComponentQuality('dragonTiger', {
         source: 'dragon-tiger', status: 'unavailable', asOf, receivedAt,
@@ -252,9 +274,9 @@ async function fetchHotListFresh(): Promise<HotListData> {
         missingReasons: [failure(dragonTiger, 'Dragon tiger unavailable')],
       }),
   }
-  const emData = eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
+  const emData = keepEm ? previous!.eastmoney : eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
   const thsData: HotStock[] = ths.status === 'fulfilled' ? ths.value.data : []
-  const dtData = dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
+  const dtData = keepDt ? previous!.dragonTiger : dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
 
   // All three failed (as distinct from three observed empty lists): retain the
   // cache's last-good response rather than replacing it with an empty success.

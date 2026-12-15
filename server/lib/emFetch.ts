@@ -1,10 +1,13 @@
-// 东财请求统一入口。行情和报表共用进程级起点间隔、并发上限和全域冷却。
+// 东财请求统一入口。行情和报表共用起点间隔、并发上限和全域冷却。
 // 保留分类限速、调用方超时/降级语义。等待时间不消耗单次请求的 timeoutMs。
-// 默认值是本地保护策略，不是供应商承诺的额度。独立 CLI 与服务器不共享状态；
-// 大批量任务请错峰运行，历史数据优先离线复用。非东财请求直通。
+// 默认值是本地保护策略，不是供应商承诺的额度。导出的 emFetch 把起点间隔和冷却
+// 写到本机共享文件，服务器与 CLI 共用一个缺口；createEmFetch 默认只在进程内记账。
+// 大批量任务仍应错峰，历史数据优先离线复用。非东财请求直通。
+// 连续连接重置、断开和超时视作风控，进入冷却后不再重试、也不再换东财镜像。
 
 import { fetchWithProxy } from './llm'
 import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
+import { createFileEmGate, createMemoryEmGate, type EmSharedGate } from './emSharedGate'
 
 export { withoutEmFetchCache } from './emResponseCache'
 
@@ -31,9 +34,13 @@ export interface EmFetchConfig {
   quoteConc: number
   reportGapMs: number
   reportConc: number
-  /** 403/429 及带 Retry-After 的 503 触发的全域冷却时长。 */
+  /** 403/429、带 Retry-After 的 503，以及连续重置/断开/超时触发的全域冷却时长。 */
   cooloffMs: number
-  /** 普通 5xx/网络错误的追加重试次数(仅 GET;403/429 与调用方主动中止永不重试)。 */
+  /** 窗口内累计这么多次重置、断开或超时后进入冷却。 */
+  transportStrikes: number
+  /** 传输失败计数的滑动窗口。 */
+  transportWindowMs: number
+  /** 普通 5xx/网络错误的追加重试次数(仅 GET;403/429、冷却和调用方主动中止永不重试)。 */
   retries: number
   /** 调用方未给 timeoutMs 时的兜底超时(东财域必有超时,直通域不强加)。 */
   defaultTimeoutMs: number
@@ -56,6 +63,8 @@ function loadConfig(): EmFetchConfig {
     reportGapMs: envNum('EM_REPORT_GAP_MS', 1_500),
     reportConc: envNum('EM_REPORT_CONC', 1, 1),
     cooloffMs: envNum('EM_COOLOFF_MS', 60_000, 1),
+    transportStrikes: envNum('EM_TRANSPORT_STRIKES', 2, 1),
+    transportWindowMs: envNum('EM_TRANSPORT_WINDOW_MS', 30_000, 1),
     retries: envNum('EM_RETRIES', 1),
     defaultTimeoutMs: envNum('EM_TIMEOUT_MS', 10_000, 1), // 0 = 即时中止一切请求,拒收
     cacheTtlMs: Math.min(30_000, envNum('EM_CACHE_TTL_MS', 5_000)),
@@ -82,6 +91,44 @@ export interface EmFetchDeps {
   sleep(ms: number): Promise<void>
   random(): number
   fetchImpl: typeof fetch
+  /** 默认进程内账本。导出的 emFetch 改用本机文件，让多个进程共享缺口和冷却。 */
+  gate?: EmSharedGate
+}
+
+export interface EmHostStats {
+  success: number
+  disconnect: number
+  timeout: number
+  http403: number
+  http429: number
+  http503: number
+  other: number
+}
+
+const TRANSPORT_RESET = /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ECONNABORTED|ENETRESET|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED|socket hang up|other side closed|connection reset/i
+
+function errorText(error: unknown): string {
+  const parts: string[] = []
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current) && parts.length < 8) {
+    seen.add(current)
+    const rec = current as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown }
+    if (typeof rec.code === 'string') parts.push(rec.code)
+    if (typeof rec.name === 'string') parts.push(rec.name)
+    if (typeof rec.message === 'string') parts.push(rec.message)
+    current = rec.cause
+  }
+  return parts.join(' ')
+}
+
+/** 调用方主动中止不算。超时、重置和连接断开算作风控信号。 */
+export function emTransportFailure(error: unknown, callerAborted: boolean): 'disconnect' | 'timeout' | null {
+  if (callerAborted) return null
+  const text = errorText(error)
+  if (/TimeoutError|timed out|aborted due to timeout/i.test(text)) return 'timeout'
+  if (TRANSPORT_RESET.test(text)) return 'disconnect'
+  return null
 }
 
 const RETRY_STATUS = new Set([500, 502, 503, 504])
@@ -123,6 +170,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
       ) as unknown as Promise<Response>) as typeof fetch,
     ...deps,
   }
+  const gate = d.gate ?? createMemoryEmGate()
   // 惰性读 env:lib 模块在 index.ts 的 dotenv.config() 之前求值,模块作用域读 env 会漏 .env
   let config: EmFetchConfig | null = null
   const getConfig = (): EmFetchConfig => (config ??= { ...loadConfig(), ...cfg })
@@ -132,11 +180,72 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     report: { nextFreeAt: 0, active: 0 },
   }
   let cooldownUntil = 0
+  let cooldownEntries = 0
+  const transportStrikesAt: number[] = []
+  const hosts: Record<string, EmHostStats> = {}
   const cache = createEmResponseCache(d.now)
 
+  function hostOf(url: string): string {
+    try {
+      return new URL(url).hostname
+    } catch {
+      return 'invalid'
+    }
+  }
+
+  function hostRow(host: string): EmHostStats {
+    return (hosts[host] ??= {
+      success: 0,
+      disconnect: 0,
+      timeout: 0,
+      http403: 0,
+      http429: 0,
+      http503: 0,
+      other: 0,
+    })
+  }
+
+  function noteStatus(host: string, status: number): void {
+    const row = hostRow(host)
+    if (status === 403) row.http403++
+    else if (status === 429) row.http429++
+    else if (status === 503) row.http503++
+    else if (status >= 200 && status < 400) row.success++
+    else row.other++
+  }
+
+  function counterSummary(): string {
+    const stats = cache.debug()
+    return `hits=${stats.hits} misses=${stats.misses} coalesced=${stats.coalesced} cooldowns=${cooldownEntries} hosts=${JSON.stringify(hosts)}`
+  }
+
+  function syncCooldown(): void {
+    const shared = gate.peek().cooldownUntil
+    if (shared > cooldownUntil) cooldownUntil = shared
+  }
+
   function checkCooldown(): void {
+    syncCooldown()
     const remain = cooldownUntil - d.now()
     if (remain > 0) throw new EmCooldownError(remain)
+  }
+
+  function armCooldown(now: number, delay: number, host: string, reason: string): void {
+    const fresh = now >= cooldownUntil
+    cooldownUntil = Math.max(cooldownUntil, now + delay)
+    gate.setCooldown(cooldownUntil)
+    if (fresh) {
+      cooldownEntries++
+      console.warn(`[emFetch] ${reason} (${host})，全域冷却 ${Math.ceil(delay / 1000)}s ${counterSummary()}`)
+    }
+    rejectQueue(new EmCooldownError(cooldownUntil - now))
+  }
+
+  function noteTransportStrike(now: number): boolean {
+    const c = getConfig()
+    while (transportStrikesAt.length && now - transportStrikesAt[0] > c.transportWindowMs) transportStrikesAt.shift()
+    transportStrikesAt.push(now)
+    return transportStrikesAt.length >= c.transportStrikes
   }
 
   const queue: Ticket[] = []
@@ -254,6 +363,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     const c = getConfig()
     const method = (rest.method ?? 'GET').toUpperCase()
     const maxAttempts = method === 'GET' ? 1 + c.retries : 1
+    const host = hostOf(url)
     let lastErr: unknown
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
@@ -265,12 +375,21 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         checkCooldown() // 排队期间可能已进入冷却
         signal?.throwIfAborted()
         const started = d.now()
-        state[cls].nextFreeAt = started + (cls === 'quote' ? c.quoteGapMs : c.reportGapMs)
-        nextGlobalAt = started + c.globalGapMs
+        const claimed = gate.claim(started, c.globalGapMs)
+        if (claimed.cooldownUntil > started) {
+          cooldownUntil = Math.max(cooldownUntil, claimed.cooldownUntil)
+          throw new EmCooldownError(cooldownUntil - started)
+        }
+        if (claimed.start > started) await d.sleep(claimed.start - started)
+        const sentAt = d.now()
+        state[cls].nextFreeAt = sentAt + (cls === 'quote' ? c.quoteGapMs : c.reportGapMs)
+        nextGlobalAt = sentAt + c.globalGapMs
+        gate.extend(nextGlobalAt)
         const res = await d.fetchImpl(url, {
           ...rest,
           signal: withTimeout(signal, timeoutMs),
         })
+        noteStatus(host, res.status)
         const retryAfter = res.headers?.get?.('retry-after')
         if (
           res.status === 403 ||
@@ -279,13 +398,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         ) {
           const now = d.now()
           const delay = Math.max(c.cooloffMs, retryAfterMs(retryAfter, now))
-          if (now >= cooldownUntil) {
-            console.warn(
-              `[emFetch] HTTP ${res.status} (${new URL(url).hostname})，全域冷却 ${Math.ceil(delay / 1000)}s`,
-            )
-          }
-          cooldownUntil = Math.max(cooldownUntil, now + delay)
-          rejectQueue(new EmCooldownError(cooldownUntil - now))
+          armCooldown(now, delay, host, `HTTP ${res.status}`)
           return res
         }
         if (RETRY_STATUS.has(res.status) && attempt < maxAttempts - 1) {
@@ -300,7 +413,17 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
       } catch (e) {
         if (e instanceof EmCooldownError) throw e
         if (signal?.aborted) throw e // 调用方主动中止,不是网络问题
-        lastErr = e // 超时/连接错误:可重试(仅 GET,配额内)
+        lastErr = e
+        const kind = emTransportFailure(e, !!signal?.aborted)
+        if (kind) {
+          hostRow(host)[kind]++
+          // 连续重置、断开或超时进入冷却，停止本次重试，后续镜像在冷却期直接失败。
+          if (noteTransportStrike(d.now())) {
+            const now = d.now()
+            armCooldown(now, c.cooloffMs, host, '连续连接重置/断开/超时')
+            throw new EmCooldownError(cooldownUntil - now)
+          }
+        }
       } finally {
         release(cls)
       }
@@ -310,8 +433,13 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
 
   /** 探针/调试用只读快照。 */
   function debugState() {
+    syncCooldown()
+    const shared = gate.peek()
     return {
-      cooldownUntil,
+      cooldownUntil: Math.max(cooldownUntil, shared.cooldownUntil),
+      sharedNextAt: shared.nextAt,
+      cooldownEntries,
+      hosts: Object.fromEntries(Object.entries(hosts).map(([name, row]) => [name, { ...row }])),
       cache: cache.debug(),
       quote: { active: state.quote.active, queued: queue.filter((t) => t.cls === 'quote').length },
       report: {
@@ -327,10 +455,16 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
 // 进程级单例:首次调用才实例化(此时 dotenv 已加载)
 let defaultInstance: ReturnType<typeof createEmFetch> | null = null
 
+function productionGate(): EmSharedGate {
+  // EM_SHARED_GATE=0 退回进程内账本。默认与本机其他进程共享缺口和冷却。
+  if (process.env.EM_SHARED_GATE === '0') return createMemoryEmGate()
+  return createFileEmGate()
+}
+
 /** 所有东财 HTTP 调用的统一入口。用法:把 `fetch(url, { headers, signal: AbortSignal.timeout(X) })`
  *  换成 `emFetch(url, { headers, timeoutMs: X })`;其余 RequestInit(method/body/headers)原样透传。 */
 export function emFetch(url: string, init?: EmFetchInit): Promise<Response> {
-  defaultInstance ??= createEmFetch()
+  defaultInstance ??= createEmFetch(undefined, { gate: productionGate() })
   return defaultInstance.emFetch(url, init)
 }
 

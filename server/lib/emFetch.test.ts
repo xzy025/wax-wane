@@ -475,3 +475,62 @@ describe('全域预算和退避', () => {
     expect(sleeps).toEqual([600, 500])
   })
 })
+
+const reset = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })
+
+describe('连接重置和超时视作风控', () => {
+  it('一次重置后仍可重试成功，不进入冷却', async () => {
+    const { deps } = makeClock()
+    let calls = 0
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 0, quoteGapMs: 0, retries: 1, transportStrikes: 2 },
+      {
+        ...deps,
+        fetchImpl: (async () => {
+          calls++
+          if (calls === 1) throw reset()
+          return ok()
+        }) as typeof fetch,
+      },
+    )
+    expect((await emFetch(QUOTE_URL)).ok).toBe(true)
+    expect(calls).toBe(2)
+    expect(debugState().cooldownUntil).toBe(0)
+    expect(debugState().hosts['push2his.eastmoney.com']).toMatchObject({ disconnect: 1, success: 1 })
+  })
+
+  it('连续重置进入冷却，停止重试，后续镜像不再发出', async () => {
+    const { deps, advance } = makeClock()
+    let calls = 0
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 0, quoteGapMs: 0, retries: 1, cooloffMs: 60_000, transportStrikes: 2 },
+      { ...deps, fetchImpl: (async () => (calls++, Promise.reject(reset()))) as unknown as typeof fetch },
+    )
+    await expect(emFetch(QUOTE_URL)).rejects.toBeInstanceOf(EmCooldownError)
+    expect(calls).toBe(2)
+    await expect(emFetch('https://82.push2.eastmoney.com/api/qt/ulist.np/get')).rejects.toBeInstanceOf(EmCooldownError)
+    await expect(emFetch(REPORT_URL)).rejects.toBeInstanceOf(EmCooldownError)
+    expect(calls).toBe(2)
+    expect(debugState().cooldownEntries).toBe(1)
+    expect(debugState().hosts['push2his.eastmoney.com'].disconnect).toBe(2)
+    advance(60_001)
+    await expect(emFetch(QUOTE_URL)).rejects.toBeInstanceOf(EmCooldownError)
+    expect(calls).toBe(4)
+  })
+
+  it('两次独立超时跨请求累计，第三次不再打到网络', async () => {
+    const { deps } = makeClock()
+    let calls = 0
+    const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 0, quoteGapMs: 0, retries: 0, transportStrikes: 2 },
+      { ...deps, fetchImpl: (async () => (calls++, Promise.reject(timeout))) as unknown as typeof fetch },
+    )
+    await expect(emFetch(QUOTE_URL)).rejects.toBe(timeout)
+    await expect(emFetch('https://push2.eastmoney.com/api/qt/ulist.np/get')).rejects.toBeInstanceOf(EmCooldownError)
+    await expect(emFetch('https://datacenter-web.eastmoney.com/api/data/v1/get')).rejects.toBeInstanceOf(EmCooldownError)
+    expect(calls).toBe(2)
+    expect(debugState().hosts['push2his.eastmoney.com'].timeout).toBe(1)
+    expect(debugState().hosts['push2.eastmoney.com'].timeout).toBe(1)
+  })
+})

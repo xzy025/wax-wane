@@ -94,7 +94,15 @@ async function fetchPage(fromDate: string, toDate: string, pageNumber: number): 
 
 // 按 窗口起点×天数 keyed 缓存(解禁日历日内不变,盘中 30min 只为兜手动刷新;盘后 12h)。
 const TTL = sessionTtl(30 * 60_000, 12 * 60 * 60_000)
-const cache = new Map<string, { data: LiftBanByCode; expires: number }>()
+const cache = new Map<string, { data: LiftBanByCode; expires: number; receivedAt: string }>()
+let sourceStatus: { sourceStatus: 'live' | 'unavailable' | 'none'; dataTime: string | null; reason?: string } = {
+  sourceStatus: 'none',
+  dataTime: null,
+}
+
+export function liftBanAvailability(): { sourceStatus: 'live' | 'unavailable' | 'none'; dataTime: string | null; reason?: string } {
+  return { ...sourceStatus }
+}
 
 /** 全市场未来窗口解禁表:code → 按日升序批次。首页失败 throw(调用方降级);后续页失败用已取部分。 */
 export async function fetchUpcomingLiftBans(fromDate: string, days: number = LIFTBAN.FORWARD_DAYS): Promise<LiftBanByCode> {
@@ -109,8 +117,19 @@ export async function fetchUpcomingLiftBans(fromDate: string, days: number = LIF
     try {
       result = await fetchPage(fromDate, toDate, page)
     } catch (err) {
-      if (page === 1) throw err // 首页都拿不到=真失败,交调用方降级
-      console.warn(`[LiftBan] 第 ${page} 页取数失败,用已取 ${flat.length} 行继续:`, err instanceof Error ? err.message : err)
+      const reason = err instanceof Error ? err.message : String(err)
+      if (page === 1) {
+        const kept = cache.get(key)
+        if (kept) {
+          sourceStatus = { sourceStatus: 'unavailable', dataTime: kept.receivedAt, reason }
+          console.warn(`[LiftBan] 取数失败，沿用 ${kept.receivedAt} 的成功结果:`, reason)
+          return kept.data
+        }
+        sourceStatus = { sourceStatus: 'unavailable', dataTime: null, reason }
+        throw err
+      }
+      console.warn(`[LiftBan] 第 ${page} 页取数失败,用已取 ${flat.length} 行继续:`, reason)
+      sourceStatus = { sourceStatus: 'unavailable', dataTime: sourceStatus.dataTime, reason }
       break
     }
     flat.push(...result.rows)
@@ -120,7 +139,9 @@ export async function fetchUpcomingLiftBans(fromDate: string, days: number = LIF
   const data = groupLiftBans(flat)
   if (data.size > 0) {
     if (cache.size > 8) cache.clear() // 键=交易日×窗口,极少;防长跑进程无界增长
-    cache.set(key, { data, expires: Date.now() + TTL() })
+    const receivedAt = new Date().toISOString()
+    cache.set(key, { data, expires: Date.now() + TTL(), receivedAt })
+    sourceStatus = { sourceStatus: 'live', dataTime: receivedAt }
   }
   return data
 }
