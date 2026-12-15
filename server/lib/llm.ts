@@ -80,6 +80,11 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
       marketHttpAgent = new HttpsProxyAgent(configuredMarketProxy)
       marketHttpProxy = configuredMarketProxy
     }
+    // 东财每张调度票只允许一次传输。禁止隐式直连重发掩盖 403/429/Retry-After，
+    // 网络错误也交给 emFetch 在全域预算内处理。其他市场源维持原有逻辑。
+    if (hostname === 'eastmoney.com' || hostname.endsWith('.eastmoney.com')) {
+      return fetch(url, { ...options, agent: marketHttpAgent } as any)
+    }
     if (!proxyBypassed(hostname)) {
       let proxied: FetchResponse
       try {

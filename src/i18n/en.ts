@@ -288,7 +288,12 @@ export default {
   },
   moneyflow: {
     title: 'Dragon-Tiger Board',
-    hint: 'LHB event flow: the daily board is deduplicated by stock; 3d/5d boards are rolling trading-session aggregates with major seats and concept tags',
+    partial: 'Partial board or seats; review only',
+    archiveError: 'Could not archive this observation',
+    legacy: 'Legacy display snapshot; completeness unverified',
+    exchange: 'Exchange fallback',
+    saved: 'Local snapshot',
+    hint: 'LHB event flow: the daily board is deduplicated by stock; 3d/5d boards are rolling trading-session aggregates with major seats. Daily tags are limited; 3d/5d use cached tags only. Tag filters may be incomplete',
     tradeDate: 'Trade date',
     datePick: 'Pick date',
     lastUpdated: 'Updated',

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { classifyEmHost, createEmFetch, EmCooldownError, type EmFetchDeps } from './emFetch'
+import { classifyEmHost, createEmFetch as createLiveEmFetch, EmCooldownError, type EmFetchConfig, type EmFetchDeps } from './emFetch'
+
+// 本文件测原始传输的账本与节流，合并/缓存行为由 emFetch.cache.test.ts 单测。
+const createEmFetch = (config?: Partial<EmFetchConfig>, deps?: Partial<EmFetchDeps>) =>
+  createLiveEmFetch({ cacheTtlMs: 0, ...config }, deps)
 
 // 时间/睡眠全注入(仓库约定:不用 fake timers)。sleep 立即返回并推进假时钟,
 // 因此节流等待不阻塞测试,只留下可断言的 sleeps 轨迹。
@@ -66,7 +70,14 @@ describe('起点间隔节流', () => {
     const { deps, sleeps } = makeClock()
     let calls = 0
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 100, reportGapMs: 300, quoteConc: 8, reportConc: 2, retries: 0 },
+      {
+        globalGapMs: 0,
+        quoteGapMs: 100,
+        reportGapMs: 300,
+        quoteConc: 8,
+        reportConc: 2,
+        retries: 0,
+      },
       { ...deps, fetchImpl: (async () => (calls++, ok())) as typeof fetch },
     )
     await emFetch(QUOTE_URL)
@@ -82,7 +93,7 @@ describe('起点间隔节流', () => {
     const { deps, sleeps } = makeClock()
     deps.random = () => 1 // 抖动拉满
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 100, quoteConc: 8, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 100, quoteConc: 8, retries: 0 },
       { ...deps, fetchImpl: (async () => ok()) as typeof fetch },
     )
     await emFetch(QUOTE_URL)
@@ -96,7 +107,7 @@ describe('并发槽', () => {
     const { deps } = makeClock()
     const pending: Array<(r: Response) => void> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 1, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 1, retries: 0 },
       { ...deps, fetchImpl: (() => new Promise<Response>((r) => pending.push(r))) as typeof fetch },
     )
     const p1 = emFetch(QUOTE_URL)
@@ -117,11 +128,13 @@ describe('并发槽 · 异常路径', () => {
     const { deps } = makeClock()
     const pending: Array<{ resolve: (r: Response) => void; reject: (e: unknown) => void }> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 1, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 1, retries: 0 },
       {
         ...deps,
         fetchImpl: (() =>
-          new Promise<Response>((resolve, reject) => pending.push({ resolve, reject }))) as typeof fetch,
+          new Promise<Response>((resolve, reject) =>
+            pending.push({ resolve, reject }),
+          )) as typeof fetch,
       },
     )
     const p1 = emFetch(QUOTE_URL)
@@ -142,7 +155,7 @@ describe('并发槽 · 异常路径', () => {
     const pending: Array<(r: Response) => void> = []
     const dispatched: Array<AbortSignal | null | undefined> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 1, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 1, retries: 0 },
       {
         fetchImpl: ((_u: unknown, init?: RequestInit) => {
           dispatched.push(init?.signal)
@@ -168,7 +181,7 @@ describe('403 风控冷却', () => {
     const { deps, advance } = makeClock()
     let calls = 0
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 8, cooloffMs: 60_000, retries: 1 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 8, cooloffMs: 60_000, retries: 1 },
       { ...deps, fetchImpl: (async () => (calls++ === 0 ? status(403) : ok())) as typeof fetch },
     )
     const res = await emFetch(QUOTE_URL)
@@ -185,7 +198,7 @@ describe('403 风控冷却', () => {
     const { deps } = makeClock()
     const pending: Array<(r: Response) => void> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 1, cooloffMs: 60_000, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 1, cooloffMs: 60_000, retries: 0 },
       { ...deps, fetchImpl: (() => new Promise<Response>((r) => pending.push(r))) as typeof fetch },
     )
     const p1 = emFetch(QUOTE_URL)
@@ -203,7 +216,7 @@ describe('重试策略', () => {
     const { deps, sleeps } = makeClock()
     let calls = 0
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 100, quoteConc: 8, retries: 1 },
+      { globalGapMs: 0, quoteGapMs: 100, quoteConc: 8, retries: 1 },
       { ...deps, fetchImpl: (async () => (calls++ === 0 ? status(502) : ok())) as typeof fetch },
     )
     const res = await emFetch(QUOTE_URL)
@@ -217,8 +230,11 @@ describe('重试策略', () => {
     let calls = 0
     const boom = new TypeError('fetch failed')
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 8, retries: 1 },
-      { ...deps, fetchImpl: (async () => (calls++, Promise.reject(boom))) as unknown as typeof fetch },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 8, retries: 1 },
+      {
+        ...deps,
+        fetchImpl: (async () => (calls++, Promise.reject(boom))) as unknown as typeof fetch,
+      },
     )
     await expect(emFetch(QUOTE_URL)).rejects.toBe(boom)
     expect(calls).toBe(2) // 1 原始 + 1 重试
@@ -228,7 +244,7 @@ describe('重试策略', () => {
     const { deps } = makeClock()
     let calls = 0
     const { emFetch } = createEmFetch(
-      { reportGapMs: 0, reportConc: 2, retries: 2 },
+      { globalGapMs: 0, reportGapMs: 0, reportConc: 2, retries: 2 },
       { ...deps, fetchImpl: (async () => (calls++, status(500))) as typeof fetch },
     )
     const res = await emFetch(REPORT_URL, { method: 'POST', body: '{}' })
@@ -239,20 +255,20 @@ describe('重试策略', () => {
   it('末次尝试的 5xx 原样返回(与改造前"无重试直接给调用方"语义一致)', async () => {
     const { deps } = makeClock()
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 8, retries: 1 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 8, retries: 1 },
       { ...deps, fetchImpl: (async () => status(503)) as typeof fetch },
     )
     const res = await emFetch(QUOTE_URL)
     expect(res.status).toBe(503)
   })
 
-  it('调用方主动中止不重试', async () => {
+  it('调用方已中止不发请求也不重试', async () => {
     const { deps } = makeClock()
     let calls = 0
     const ac = new AbortController()
     ac.abort()
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 8, retries: 2 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 8, retries: 2 },
       {
         ...deps,
         fetchImpl: (async () => {
@@ -261,8 +277,10 @@ describe('重试策略', () => {
         }) as unknown as typeof fetch,
       },
     )
-    await expect(emFetch(QUOTE_URL, { signal: ac.signal })).rejects.toThrow('aborted')
-    expect(calls).toBe(1)
+    await expect(emFetch(QUOTE_URL, { signal: ac.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(calls).toBe(0)
   })
 })
 
@@ -271,10 +289,13 @@ describe('直通与超时注入', () => {
     const { deps, sleeps } = makeClock()
     const seen: Array<RequestInit | undefined> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 100, quoteConc: 1 },
+      { globalGapMs: 0, quoteGapMs: 100, quoteConc: 1 },
       {
         ...deps,
-        fetchImpl: (async (_u: unknown, init?: RequestInit) => (seen.push(init), ok())) as typeof fetch,
+        fetchImpl: (async (_u: unknown, init?: RequestInit) => (
+          seen.push(init),
+          ok()
+        )) as typeof fetch,
       },
     )
     await emFetch('https://qt.gtimg.cn/q=sh600000')
@@ -287,10 +308,13 @@ describe('直通与超时注入', () => {
     const { deps } = makeClock()
     const seen: Array<RequestInit | undefined> = []
     const { emFetch } = createEmFetch(
-      { quoteGapMs: 0, quoteConc: 8, retries: 0 },
+      { globalGapMs: 0, quoteGapMs: 0, quoteConc: 8, retries: 0 },
       {
         ...deps,
-        fetchImpl: (async (_u: unknown, init?: RequestInit) => (seen.push(init), ok())) as typeof fetch,
+        fetchImpl: (async (_u: unknown, init?: RequestInit) => (
+          seen.push(init),
+          ok()
+        )) as typeof fetch,
       },
     )
     await emFetch(QUOTE_URL, { timeoutMs: 5000 })
@@ -303,10 +327,13 @@ describe('直通与超时注入', () => {
     const { deps } = makeClock()
     let seen: RequestInit | undefined
     const { emFetch } = createEmFetch(
-      { reportGapMs: 0, reportConc: 2 },
+      { globalGapMs: 0, reportGapMs: 0, reportConc: 2 },
       {
         ...deps,
-        fetchImpl: (async (_u: unknown, init?: RequestInit) => ((seen = init), ok())) as typeof fetch,
+        fetchImpl: (async (_u: unknown, init?: RequestInit) => (
+          (seen = init),
+          ok()
+        )) as typeof fetch,
       },
     )
     await emFetch('https://emappdata.eastmoney.com/stockrank/getAllCurrentList', {
@@ -317,5 +344,134 @@ describe('直通与超时注入', () => {
     expect(seen?.method).toBe('POST')
     expect(seen?.body).toBe('{"appId":"appId01"}')
     expect((seen?.headers as Record<string, string>)['Content-Type']).toBe('application/json')
+  })
+})
+
+describe('全域预算和退避', () => {
+  it('跨行情/报表/不同东财主机共享间隔；计时器晚醒不突发补发', async () => {
+    let now = 0
+    const starts: number[] = []
+    const { emFetch } = createEmFetch(
+      {
+        globalGapMs: 1100,
+        quoteGapMs: 0,
+        reportGapMs: 0,
+        quoteConc: 3,
+        reportConc: 2,
+        globalConc: 3,
+      },
+      {
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms + (starts.length === 1 ? 5000 : 0)
+        },
+        fetchImpl: async () => {
+          starts.push(now)
+          return ok()
+        },
+      },
+    )
+    await Promise.all(
+      [QUOTE_URL, REPORT_URL, 'https://pdf.dfcfw.com/fixture.pdf', QUOTE_URL].map((url) =>
+        emFetch(url),
+      ),
+    )
+    expect(starts).toEqual([0, 6100, 7200, 8300])
+  })
+
+  it('跨类在飞上限；等待中的中止不占槽', async () => {
+    const pending: Array<(res: Response) => void> = []
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 0, globalConc: 1, quoteGapMs: 0, reportGapMs: 0 },
+      { fetchImpl: () => new Promise<Response>((r) => pending.push(r)) },
+    )
+    const ac = new AbortController()
+    const first = emFetch(QUOTE_URL)
+    const aborted = emFetch(REPORT_URL, { signal: ac.signal })
+    const last = emFetch(REPORT_URL)
+    await flush()
+    expect(pending).toHaveLength(1)
+    expect(debugState().report.queued).toBe(2)
+    ac.abort()
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' })
+    pending[0](ok())
+    await first
+    await flush()
+    expect(pending).toHaveLength(2)
+    pending[1](ok())
+    await last
+    expect(debugState().report).toEqual({ active: 0, queued: 0 })
+  })
+
+  it.each([
+    [429, '120', 120000],
+    [429, 'Thu, 01 Jan 1970 00:02:00 GMT', 120000],
+    [429, 'not a date', 60000],
+    [429, '1.5', 60000],
+    [429, '', 60000],
+    [429, '5', 60000],
+    [403, '120', 120000],
+    [503, '120', 120000],
+  ] as const)('HTTP %d，Retry-After=%s：原样返回，暂停所有东财请求', async (code, value, wait) => {
+    const { deps, advance } = makeClock()
+    let calls = 0
+    const limited = new Response(null, {
+      status: code,
+      headers: value ? { 'Retry-After': value } : {},
+    })
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 1000, cooloffMs: 60000, retries: 2 },
+      { ...deps, fetchImpl: async () => (calls++ === 0 ? limited : ok()) },
+    )
+    expect(await emFetch(REPORT_URL)).toBe(limited)
+    expect(debugState().cooldownUntil).toBe(wait)
+    advance(wait - 1)
+    await expect(emFetch(QUOTE_URL)).rejects.toBeInstanceOf(EmCooldownError)
+    await expect(emFetch(REPORT_URL)).rejects.toBeInstanceOf(EmCooldownError)
+    expect(calls).toBe(1)
+    expect((await emFetch('https://qt.gtimg.cn/fixture')).ok).toBe(true)
+    advance(1)
+    expect((await emFetch(QUOTE_URL)).ok).toBe(true)
+    expect(calls).toBe(3)
+  })
+
+  it('已排队请求立即失败，稍后到达的 403 不缩短 429 的冷却', async () => {
+    const { deps } = makeClock()
+    const pending: Array<(res: Response) => void> = []
+    const { emFetch, debugState } = createEmFetch(
+      { globalGapMs: 0, globalConc: 2, quoteGapMs: 0, reportGapMs: 0, cooloffMs: 60000 },
+      { ...deps, fetchImpl: () => new Promise<Response>((r) => pending.push(r)) },
+    )
+    const one = emFetch(QUOTE_URL)
+    const two = emFetch(REPORT_URL)
+    const queued = emFetch(QUOTE_URL)
+    await flush()
+    pending[0](new Response(null, { status: 429, headers: { 'Retry-After': '120' } }))
+    await expect(queued).rejects.toBeInstanceOf(EmCooldownError)
+    pending[1](status(403))
+    await Promise.all([one, two])
+    expect(pending).toHaveLength(2)
+    expect(debugState().cooldownUntil).toBe(120000)
+  })
+
+  it('5xx 重试进入全局预算，并兼容 node-fetch 的 Node stream', async () => {
+    const { deps, sleeps } = makeClock()
+    let calls = 0
+    let destroyed = false
+    const broken = {
+      status: 502,
+      body: {
+        destroy: () => {
+          destroyed = true
+        },
+      },
+    } as unknown as Response
+    const { emFetch } = createEmFetch(
+      { globalGapMs: 1100, quoteGapMs: 0, retries: 1 },
+      { ...deps, fetchImpl: async () => (calls++ === 0 ? broken : ok()) },
+    )
+    expect((await emFetch(QUOTE_URL)).ok).toBe(true)
+    expect(destroyed).toBe(true)
+    expect(sleeps).toEqual([600, 500])
   })
 })

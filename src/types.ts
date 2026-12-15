@@ -259,6 +259,11 @@ export interface Translation {
     }
   }
   moneyflow: {
+    partial: string
+    archiveError: string
+    legacy: string
+    exchange: string
+    saved: string
     title: string
     hint: string
     tradeDate: string

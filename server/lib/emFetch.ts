@@ -1,28 +1,12 @@
-// 全局东财节流器(a-stock-data 移植计划②)。情报源:SKILL.md em_get()(L342-403)与
-// 风控阈值表(L175-199):>5/s、单IP并发≥10、1min≥200、5min≥300 触发临时封禁,且
-// datacenter/push2/push2his/push2ex/reportapi/search 全族共享一个风控面(封禁=IP级成片失联)。
-//
-// 职责边界(有意收窄):本模块只管 ①分级节流(quote 行情族/report 报表族) ②403 全域冷却
-// 快速失败 ③429/5xx 有限重试(仅 GET)。镜像轮换/熔断(tripKlineHost)/响应解析/头注入
-// 全部留在调用方——那是已被实战检验的第二层防线,且各调用点的失败返回形态(throw/[]/null)
-// 是下游降级链的承重墙,这里绝不吞错、绝不改写 Response。
-//
-// 关键语义:
-// - 超时从「出队真正发请求」起算(timeoutMs),排队等待不烧调用方的超时预算——否则
-//   节流延迟会误触调用方 5s 熔断(如 fetchStockKline 的 tripKlineHost)。
-// - 403 = 风控信号,永不重试(SKILL:重试无益反而加重);触发全局冷却,冷却期内直接抛
-//   EmCooldownError,让调用方降级链(腾讯/新浪/serve-stale/镜像)立刻接管。
-// - 非东财域名直通不记账(newsFlash 的 fetchJson 同时抓 cls/sina,误接进来也无害)。
-// - 东财行情请求复用可选 SOCKS_PROXY；未配置时仍使用原生直连。
-// - 节流状态是进程级的:backtest/optimize CLI 是独立进程,各有各的账本,与 dev server
-//   并跑时仍可能叠加——跑重回测前先停服务或调大间隔。
-//
-// 默认节奏是「压平尖峰」而非照抄 SKILL 1s 串行:全市场扫描(~1200 次K线)实测 27/s 存活
-// 数周、约每周被掐一次;1s 串行会把 30-60s 扫描拖到 20 分钟。取中:quote 60ms 起点间隔
-// (≈16/s 上限)+并发 8(<风控并发10);report 250ms+并发 2。全部 env 可调,回测等批量
-// 场景可用 EM_QUOTE_GAP_MS/EM_REPORT_GAP_MS 加严。
+// 东财请求统一入口。行情和报表共用进程级起点间隔、并发上限和全域冷却。
+// 保留分类限速、调用方超时/降级语义。等待时间不消耗单次请求的 timeoutMs。
+// 默认值是本地保护策略，不是供应商承诺的额度。独立 CLI 与服务器不共享状态；
+// 大批量任务请错峰运行，历史数据优先离线复用。非东财请求直通。
 
 import { fetchWithProxy } from './llm'
+import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
+
+export { withoutEmFetchCache } from './emResponseCache'
 
 export type EmHostClass = 'quote' | 'report'
 
@@ -41,32 +25,40 @@ export function classifyEmHost(url: string): EmHostClass | null {
 }
 
 export interface EmFetchConfig {
+  globalGapMs: number
+  globalConc: number
   quoteGapMs: number
   quoteConc: number
   reportGapMs: number
   reportConc: number
-  /** 403 触发的全域冷却时长。 */
+  /** 403/429 及带 Retry-After 的 503 触发的全域冷却时长。 */
   cooloffMs: number
-  /** 429/5xx/网络错误的追加重试次数(仅 GET;403 与调用方主动中止永不重试)。 */
+  /** 普通 5xx/网络错误的追加重试次数(仅 GET;403/429 与调用方主动中止永不重试)。 */
   retries: number
   /** 调用方未给 timeoutMs 时的兜底超时(东财域必有超时,直通域不强加)。 */
   defaultTimeoutMs: number
+  /** 仅白名单中短时复用的数据;0 同时关闭缓存和请求合并。 */
+  cacheTtlMs: number
 }
 
 function envNum(name: string, def: number, min = 0): number {
-  const v = Number(process.env[name])
-  return Number.isFinite(v) && v >= min ? v : def
+  const raw = process.env[name]?.trim()
+  const v = Number(raw)
+  return raw && Number.isSafeInteger(v) && v >= min && v <= 2_147_483_647 ? v : def
 }
 
 function loadConfig(): EmFetchConfig {
   return {
-    quoteGapMs: envNum('EM_QUOTE_GAP_MS', 60), // 行情族请求起点最小间隔(全局共享)
-    quoteConc: envNum('EM_QUOTE_CONC', 8, 1), // 在飞上限,压在风控并发阈值 10 之下;0 会永久悬挂,拒收
-    reportGapMs: envNum('EM_REPORT_GAP_MS', 250), // 报表族低频,接近 SKILL 串行精神
-    reportConc: envNum('EM_REPORT_CONC', 2, 1),
-    cooloffMs: envNum('EM_COOLOFF_MS', 60_000),
+    globalGapMs: envNum('EM_GLOBAL_GAP_MS', 1_100, 1),
+    globalConc: envNum('EM_GLOBAL_CONC', 3, 1),
+    quoteGapMs: envNum('EM_QUOTE_GAP_MS', 1_100),
+    quoteConc: envNum('EM_QUOTE_CONC', 2, 1),
+    reportGapMs: envNum('EM_REPORT_GAP_MS', 1_500),
+    reportConc: envNum('EM_REPORT_CONC', 1, 1),
+    cooloffMs: envNum('EM_COOLOFF_MS', 60_000, 1),
     retries: envNum('EM_RETRIES', 1),
     defaultTimeoutMs: envNum('EM_TIMEOUT_MS', 10_000, 1), // 0 = 即时中止一切请求,拒收
+    cacheTtlMs: Math.min(30_000, envNum('EM_CACHE_TTL_MS', 5_000)),
   }
 }
 
@@ -79,6 +71,8 @@ export class EmCooldownError extends Error {
 }
 
 export interface EmFetchInit extends RequestInit {
+  /** 'no-store' 绕过本地响应缓存和同键合并，仍参与限流/冷却。 */
+  cache?: EmRequestCache
   /** 单次请求超时,从真正发出请求时起算(非入队时)。 */
   timeoutMs?: number
 }
@@ -90,12 +84,31 @@ export interface EmFetchDeps {
   fetchImpl: typeof fetch
 }
 
-const RETRY_STATUS = new Set([429, 500, 502, 503, 504])
+const RETRY_STATUS = new Set([500, 502, 503, 504])
+
+// Retry-After 可为十进制秒数或 HTTP-date；不把 "1.5" 等宽松日期解析为时间。
+function retryAfterMs(raw: string | null | undefined, now: number): number {
+  const value = raw?.trim()
+  if (!value) return 0
+  if (/^\d+$/.test(value)) {
+    const ms = Number(value) * 1000
+    return Number.isSafeInteger(ms) ? ms : 0
+  }
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(value)) return 0
+  const until = Date.parse(value)
+  return Number.isFinite(until) ? Math.max(0, until - now) : 0
+}
+
+interface Ticket {
+  cls: EmHostClass
+  grant(): void
+  reject(reason: unknown): void
+  cleanup(): void
+}
 
 interface ClassState {
   nextFreeAt: number
   active: number
-  waiters: Array<() => void>
 }
 
 export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFetchDeps>) {
@@ -104,7 +117,10 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     random: () => Math.random(),
     fetchImpl: ((input, init) =>
-      fetchWithProxy(input instanceof Request ? input.url : String(input), init) as unknown as Promise<Response>) as typeof fetch,
+      fetchWithProxy(
+        input instanceof Request ? input.url : String(input),
+        init,
+      ) as unknown as Promise<Response>) as typeof fetch,
     ...deps,
   }
   // 惰性读 env:lib 模块在 index.ts 的 dotenv.config() 之前求值,模块作用域读 env 会漏 .env
@@ -112,41 +128,97 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
   const getConfig = (): EmFetchConfig => (config ??= { ...loadConfig(), ...cfg })
 
   const state: Record<EmHostClass, ClassState> = {
-    quote: { nextFreeAt: 0, active: 0, waiters: [] },
-    report: { nextFreeAt: 0, active: 0, waiters: [] },
+    quote: { nextFreeAt: 0, active: 0 },
+    report: { nextFreeAt: 0, active: 0 },
   }
   let cooldownUntil = 0
+  const cache = createEmResponseCache(d.now)
 
   function checkCooldown(): void {
     const remain = cooldownUntil - d.now()
     if (remain > 0) throw new EmCooldownError(remain)
   }
 
-  async function acquire(cls: EmHostClass): Promise<void> {
-    const c = getConfig()
-    const s = state[cls]
-    const conc = cls === 'quote' ? c.quoteConc : c.reportConc
-    const gap = cls === 'quote' ? c.quoteGapMs : c.reportGapMs
-    if (s.active >= conc) {
-      // 槽位由 release 转让,醒来即持有,不再自增(否则唤醒与新进者竞态会超并发上限)
-      await new Promise<void>((resolve) => s.waiters.push(resolve))
-    } else {
-      s.active++
+  const queue: Ticket[] = []
+  let nextGlobalAt = 0
+  let draining = false
+
+  function rejectQueue(reason: unknown) {
+    for (const ticket of queue.splice(0)) {
+      ticket.cleanup()
+      ticket.reject(reason)
     }
-    // 起点间隔:预约下一空位;抖动仅在真的需要等待时追加(SKILL 同款语义)
-    const now = d.now()
-    const at = Math.max(now, s.nextFreeAt)
-    s.nextFreeAt = at + gap
-    const jitter = at > now ? d.random() * gap * 0.5 : 0
-    const wait = at + jitter - now
-    if (wait > 0) await d.sleep(wait)
   }
 
-  function release(cls: EmHostClass): void {
-    const s = state[cls]
-    const waiter = s.waiters.shift()
-    if (waiter) waiter()
-    else s.active--
+  // 只排一个计时器。按实际唤醒时刻记账，事件循环阻塞后不能补发一批过期预约。
+  // 若该类已满则允许另一类先行；同等条件下先进先出。
+  async function drain() {
+    if (draining) return
+    draining = true
+    try {
+      const c = getConfig()
+      while (queue.length && state.quote.active + state.report.active < c.globalConc) {
+        checkCooldown()
+        let index = -1
+        let earliest = Infinity
+        const now = d.now()
+        for (const [i, ticket] of queue.entries()) {
+          const cls = ticket.cls
+          const lane = state[cls]
+          if (lane.active >= (cls === 'quote' ? c.quoteConc : c.reportConc)) continue
+          const at = Math.max(now, nextGlobalAt, lane.nextFreeAt)
+          if (at < earliest) {
+            index = i
+            earliest = at
+            if (at === now) break
+          }
+        }
+        if (index === -1) return
+        const cls = queue[index].cls
+        const gap = cls === 'quote' ? c.quoteGapMs : c.reportGapMs
+        if (earliest > now) {
+          const jitter = state[cls].nextFreeAt > now ? d.random() * gap * 0.5 : 0
+          await d.sleep(Math.min(2_147_483_647, Math.ceil(earliest - now + jitter)))
+          continue
+        }
+        const [ticket] = queue.splice(index, 1)
+        ticket.cleanup()
+        state[cls].active++
+        ticket.grant()
+        // 让已获准的请求先发出；等待响应不阻塞下一次调度。
+        await Promise.resolve()
+      }
+    } catch (err) {
+      rejectQueue(err)
+    } finally {
+      draining = false
+    }
+  }
+
+  function acquire(cls: EmHostClass, signal?: AbortSignal | null): Promise<void> {
+    return new Promise<void>((grant, reject) => {
+      signal?.throwIfAborted()
+      const ticket: Ticket = {
+        cls,
+        grant,
+        reject,
+        cleanup: () => signal?.removeEventListener('abort', abort),
+      }
+      function abort() {
+        const i = queue.indexOf(ticket)
+        if (i >= 0) queue.splice(i, 1)
+        reject(signal?.reason)
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+      queue.push(ticket)
+      // 先让调用方订阅 grant；下一轮调度前一定已执行启动记账。
+      queueMicrotask(() => void drain())
+    })
+  }
+
+  function release(cls: EmHostClass) {
+    state[cls].active--
+    void drain()
   }
 
   function withTimeout(caller: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
@@ -165,6 +237,21 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
       })
     }
     const c = getConfig()
+    const actualTimeoutMs = timeoutMs ?? c.defaultTimeoutMs
+    return cache.get(url, { ...rest, signal }, actualTimeoutMs, c.cacheTtlMs, (capture) =>
+      fetchUncached(url, cls, rest, signal, actualTimeoutMs, capture),
+    )
+  }
+
+  async function fetchUncached(
+    url: string,
+    cls: EmHostClass,
+    rest: RequestInit,
+    signal: AbortSignal | null | undefined,
+    timeoutMs: number,
+    capture?: (res: Response) => Promise<Response>,
+  ): Promise<Response> {
+    const c = getConfig()
     const method = (rest.method ?? 'GET').toUpperCase()
     const maxAttempts = method === 'GET' ? 1 + c.retries : 1
     let lastErr: unknown
@@ -173,27 +260,43 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         await d.sleep(600 * 2 ** (attempt - 1) + d.random() * 200) // 0.6s 起指数退避,不占并发槽
       }
       checkCooldown()
-      await acquire(cls)
+      await acquire(cls, signal)
       try {
         checkCooldown() // 排队期间可能已进入冷却
+        signal?.throwIfAborted()
+        const started = d.now()
+        state[cls].nextFreeAt = started + (cls === 'quote' ? c.quoteGapMs : c.reportGapMs)
+        nextGlobalAt = started + c.globalGapMs
         const res = await d.fetchImpl(url, {
           ...rest,
-          signal: withTimeout(signal, timeoutMs ?? c.defaultTimeoutMs),
+          signal: withTimeout(signal, timeoutMs),
         })
-        if (res.status === 403) {
-          // 风控信号:挂全域冷却,原样返回(调用方自有 !ok 分支),绝不重试
-          if (d.now() >= cooldownUntil) {
-            console.warn(`[emFetch] HTTP 403 风控信号(${new URL(url).hostname}),全域冷却 ${Math.round(c.cooloffMs / 1000)}s`)
+        const retryAfter = res.headers?.get?.('retry-after')
+        if (
+          res.status === 403 ||
+          res.status === 429 ||
+          (res.status === 503 && retryAfter != null)
+        ) {
+          const now = d.now()
+          const delay = Math.max(c.cooloffMs, retryAfterMs(retryAfter, now))
+          if (now >= cooldownUntil) {
+            console.warn(
+              `[emFetch] HTTP ${res.status} (${new URL(url).hostname})，全域冷却 ${Math.ceil(delay / 1000)}s`,
+            )
           }
-          cooldownUntil = d.now() + c.cooloffMs
+          cooldownUntil = Math.max(cooldownUntil, now + delay)
+          rejectQueue(new EmCooldownError(cooldownUntil - now))
           return res
         }
         if (RETRY_STATUS.has(res.status) && attempt < maxAttempts - 1) {
           lastErr = new Error(`HTTP ${res.status}`)
-          void res.body?.cancel().catch(() => {}) // 释放连接,别占 Keep-Alive 池
+          // 原生 fetch 返回 Web Stream，项目使用的 node-fetch 返回 Node Stream。
+          const body = res.body as { cancel?(): Promise<void>; destroy?(): void } | null
+          if (body?.cancel) void body.cancel().catch(() => {})
+          else body?.destroy?.()
           continue
         }
-        return res
+        return capture ? await capture(res) : res
       } catch (e) {
         if (e instanceof EmCooldownError) throw e
         if (signal?.aborted) throw e // 调用方主动中止,不是网络问题
@@ -209,8 +312,12 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
   function debugState() {
     return {
       cooldownUntil,
-      quote: { active: state.quote.active, queued: state.quote.waiters.length },
-      report: { active: state.report.active, queued: state.report.waiters.length },
+      cache: cache.debug(),
+      quote: { active: state.quote.active, queued: queue.filter((t) => t.cls === 'quote').length },
+      report: {
+        active: state.report.active,
+        queued: queue.filter((t) => t.cls === 'report').length,
+      },
     }
   }
 
