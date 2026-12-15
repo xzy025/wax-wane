@@ -23,6 +23,15 @@ import type {
   NextDayCandidateConfirmation,
 } from './limitLadder'
 
+// Delivery unit tests must not wait for live overnight news providers.
+vi.mock('./newsFlash', () => ({
+  fetchNewsFlashWindow: vi.fn(async () => ({
+    asof: '2026-01-02T00:00:00.000Z',
+    items: [],
+    sourceCoverage: { warnings: [], fetched: [], succeeded: [] },
+  })),
+}))
+
 const originalEnv = {
   archiveRoot: process.env.LADDER_ARCHIVE_ROOT,
   pushEnabled: process.env.AUCTION_PUSH_ENABLED,
