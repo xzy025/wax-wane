@@ -8,7 +8,7 @@
 // 边界：这里只回答「这根 bar 的收盘价是否触及当日涨停价」。任何「涨停之后该不该
 // 买」的判定不属于本文件。
 
-import { priceLimitRules } from './priceLimitRules'
+import { isAtPriceLimit, priceLimitRules } from './priceLimitRules'
 import type { SecurityMasterSnapshot } from './securityMaster'
 import type { Bar } from '../services/taMath'
 
@@ -22,7 +22,7 @@ export function isLimitUpDay(
   // Explicitly adjusted bars cannot prove an exchange limit price. Legacy
   // fixtures without provenance remain supported, while production callers
   // must request raw OHLC for labels and execution rules.
-  if (bar.adjustment != null && bar.adjustment !== 'raw') return false
+  if (bar.adjustment != null && bar.adjustment !== 'raw' && bar.adjustment !== 'none') return false
   const rules = priceLimitRules({ code, asOfDate: bar.date.slice(0, 10), previousClose: prevClose, security })
-  return rules.upperPrice != null && bar.close >= rules.upperPrice
+  return isAtPriceLimit(bar.close, rules.upperPrice, rules.tickSize)
 }

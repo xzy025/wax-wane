@@ -6,7 +6,9 @@ import {
   renameSync,
   writeFileSync,
 } from 'fs'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
+import { readFrozenLadderSignal, type LadderSignalPin } from './ladderSignal'
+import { activeTradingCalendar, nextConfirmedTradingDate, type TradingCalendar } from './tradingCalendar'
 
 type JsonRecord = Record<string, unknown>
 
@@ -35,7 +37,7 @@ export interface PromotionRow {
   maePct?: number | null
 }
 
-export interface PromotionInput {
+export interface PromotionInput extends Partial<LadderSignalPin> {
   signalDate: string
   tradeDate: string
   ruleVersion: string
@@ -74,6 +76,15 @@ export interface TradeMetric {
   averageMaePct: number | null
 }
 
+interface CalibrationSample {
+  ruleVersion: string
+  signalDays: number
+  validFormalCandidates: number
+  formalCandidates: number
+  coverage: number
+  ready: boolean
+}
+
 export interface PromotionReview {
   generatedAt: string
   ruleVersions: string[]
@@ -96,6 +107,9 @@ export interface PromotionReview {
   calibration: {
     status: 'early' | 'developing' | 'calibration-ready'
     ready: boolean
+    ruleVersion: string | null
+    byRuleVersion: CalibrationSample[]
+    minimumCoverage: number
     minimumSignalDays: number
     minimumFormalCandidates: number
     note: string
@@ -106,6 +120,8 @@ export interface PromotionReview {
     tradeDate: string
     ruleVersion: string
     sourcePath: string
+    signalRevision?: number
+    signalHash?: string
     formalCandidates: number
     formalPromotionRate: number | null
   }>
@@ -151,18 +167,12 @@ function newerInput(next: PromotionInput, current: PromotionInput): boolean {
 function normalizeRow(value: unknown): PromotionRow | null {
   const row = asRecord(value)
   if (!row) return null
-  const resultStatus = asString(row.resultStatus) as PromotionRow['resultStatus']
-  const status: PromotionRow['resultStatus'] =
-    resultStatus === 'promoted' || resultStatus === 'failed' || resultStatus === 'unresolved'
-      ? resultStatus
-      : row.promoted === true
-        ? 'promoted'
-        : row.promoted === false
-          ? 'failed'
-          : 'unresolved'
+  const status = row.resultStatus === 'promoted' && row.promoted === true ? 'promoted'
+    : row.resultStatus === 'failed' && row.promoted === false ? 'failed' : 'unresolved'
   const fromBoards = asNumber(row.fromBoards)
   if (!asString(row.code) || fromBoards == null) return null
-  const population = row.population === 'wait-open' ? 'wait-open' : 'formal'
+  if (row.population !== 'formal' && row.population !== 'wait-open') return null
+  const population = row.population
   const candidateRank = asNumber(row.candidateRank)
   return {
     code: asString(row.code),
@@ -211,63 +221,127 @@ function readJson(path: string): JsonRecord | null {
   }
 }
 
-function scoreMapForAnalysis(path: string): Map<string, number | null> {
-  const value = readJson(path)
-  const stocks = Array.isArray(value?.stocks) ? value.stocks : []
-  const result = new Map<string, number | null>()
-  for (const item of stocks) {
-    const stock = asRecord(item)
-    if (!stock) continue
-    const code = asString(stock.code)
-    if (!code) continue
-    result.set(code, asNumber(stock.promotionScore) ?? asNumber(stock.score))
+function unresolved(row: PromotionRow): PromotionRow {
+  return {
+    ...row, resultStatus: 'unresolved', promoted: null, tradable: null, realizedNetReturnPct: null,
+    nextDayOpenToCloseMark: null, openToClosePct: null, markPositive: null, mfePct: null, maePct: null,
   }
-  return result
 }
 
-type ScoreMapEntry = { version: string; scores: Map<string, number | null> }
-
-function toPromotionInput(path: string, scoreMaps: Map<string, ScoreMapEntry[]>): PromotionInput | null {
+function toPromotionInput(path: string, calendar: TradingCalendar): PromotionInput | null {
   const value = readJson(path)
-  if (!value) return null
+  if (!value || !Array.isArray(value.rows)) return null
   const signalDate = asString(value.signalDate)
   const tradeDate = asString(value.tradeDate)
-  if (!safeDate(signalDate) || !safeDate(tradeDate) || !Array.isArray(value.rows)) return null
   const ruleVersion = asString(value.ruleVersion, 'unknown')
-  const scoreCandidates = scoreMaps.get(signalDate) ?? []
-  const compatibleScores = scoreCandidates
-    .filter((entry) => versionRank(entry.version) <= versionRank(ruleVersion))
-    .sort((a, b) => versionRank(a.version) - versionRank(b.version))
-  const scoreMap = (compatibleScores.at(-1) ?? scoreCandidates.at(-1))?.scores ?? new Map<string, number | null>()
-  const rows = value.rows
-    .map(normalizeRow)
-    .filter((row): row is PromotionRow => !!row)
-    .map((row) => ({ ...row, promotionScore: row.promotionScore ?? scoreMap.get(row.code) ?? null }))
-  return rows.length
-    ? { signalDate, tradeDate, ruleVersion, sourcePath: path, rows }
-    : null
+  if (!safeDate(signalDate) || !safeDate(tradeDate)) return null
+  const ref = {
+    signalDate, tradeDate, ruleVersion, signalRevision: asNumber(value.signalRevision) ?? undefined,
+    signalHash: asString(value.signalHash),
+  }
+  const frozen = basename(path) === `outcome-${ruleVersion}.json`
+    ? readFrozenLadderSignal(dirname(path), ref, 'verify', calendar) : null
+  const rows = value.rows.map(normalizeRow).filter((row): row is PromotionRow => !!row)
+  const input = { signalDate, tradeDate, ruleVersion, sourcePath: path }
+  // Legacy/mismatched signals remain visible as unresolved. Never reconstruct
+  // scores from a newer version, latest revision, or an unpinned analysis.
+  if (!frozen) return { ...input, rows: rows.map(unresolved) }
+  const { analysis, signalHash, signalRevision } = frozen
+  const stocks = new Map(analysis.stocks.map((stock) => [stock.code, stock]))
+  const formal = analysis.nextDayCandidates ?? analysis.stocks.filter((stock) => stock.state === 'candidate')
+  const expected = new Set(formal.map((stock) => stock.code))
+  const checked = rows.map((row) => {
+    const stock = stocks.get(row.code)
+    const score = asNumber(stock?.promotionScore) ?? asNumber(stock?.score)
+    if (!stock || stock.consecutiveDays !== row.fromBoards || expected.has(row.code) !== (row.population === 'formal') ||
+        score == null || (row.promotionScore != null && row.promotionScore !== score)) {
+      return unresolved({ ...row, promotionScore: null })
+    }
+    return { ...row, promotionScore: score }
+  })
+  // Missing outcome rows cannot silently shrink the coverage denominator.
+  const observed = new Set(rows.filter((row) => row.population === 'formal').map((row) => row.code))
+  for (const stock of formal) {
+    if (!observed.has(stock.code)) checked.push({
+      code: stock.code, name: stock.name, fromBoards: stock.consecutiveDays,
+      promotionLane: stock.promotionLane ?? `${stock.consecutiveDays}进${stock.consecutiveDays + 1}`,
+      promotionScore: stock.promotionScore ?? stock.score, candidateRank: stock.candidateRank ?? null,
+      population: 'formal', resultStatus: 'unresolved', promoted: null,
+    })
+  }
+  return { ...input, signalHash, signalRevision, rows: checked }
 }
 
 export function loadPromotionInputs(ladderRoot: string): PromotionInput[] {
-  const outcomeFiles = collectFiles(ladderRoot, (name) => /^outcome-limit-ladder-v\d+\.json$/i.test(name))
-  const analysisFiles = collectFiles(ladderRoot, (name) => /^analysis-limit-ladder-v\d+\.json$/i.test(name))
-  const scoreMaps = new Map<string, ScoreMapEntry[]>()
-  for (const path of analysisFiles) {
-    const value = readJson(path)
-    const asof = asString(value?.asof)
-    const version = asString(value?.ruleVersion)
-    if (safeDate(asof) && version) {
-      scoreMaps.set(asof, [...(scoreMaps.get(asof) ?? []), { version, scores: scoreMapForAnalysis(path) }])
+  const files = collectFiles(ladderRoot, (name) => /^outcome-limit-ladder-v\d+\.json$/i.test(name))
+  const calendar = activeTradingCalendar()
+  return files.sort().map((path) => toPromotionInput(path, calendar))
+    .filter((input): input is PromotionInput => !!input)
+}
+
+// Treat a day, version, population and symbol as one observation. Repeated files
+// do not add evidence; conflicting labels or pins are not resolved by file order.
+function uniqueInputs(inputs: PromotionInput[]): PromotionInput[] {
+  const calendar = activeTradingCalendar()
+  const groups = new Map<string, { input: PromotionInput; rows: Map<string, PromotionRow>; conflict: boolean }>()
+  for (const input of inputs) {
+    const key = `${input.signalDate}:${input.ruleVersion}`
+    const group = groups.get(key) ?? { input, rows: new Map<string, PromotionRow>(), conflict: false }
+    group.conflict ||= input.tradeDate !== group.input.tradeDate || input.signalHash !== group.input.signalHash ||
+      input.signalRevision !== group.input.signalRevision || nextConfirmedTradingDate(input.signalDate, calendar) !== input.tradeDate
+    for (const row of input.rows) {
+      const id = `${row.population}:${row.code}`
+      const prior = group.rows.get(id)
+      const consistent = (row.resultStatus === 'promoted' && row.promoted === true) ||
+        (row.resultStatus === 'failed' && row.promoted === false)
+      const valid = consistent && /^\d{6}$/.test(row.code) && Number.isSafeInteger(row.fromBoards) && row.fromBoards > 0
+      const duplicate = prior && (prior.resultStatus !== row.resultStatus || prior.promotionScore !== row.promotionScore || prior.fromBoards !== row.fromBoards)
+      group.rows.set(id, !valid || duplicate ? unresolved(row) : row)
     }
+    groups.set(key, group)
   }
-  const selected = new Map<string, PromotionInput>()
-  for (const path of outcomeFiles) {
-    const input = toPromotionInput(path, scoreMaps)
-    if (!input) continue
-    const current = selected.get(input.signalDate)
-    if (!current || newerInput(input, current)) selected.set(input.signalDate, input)
+  return [...groups.values()].map(({ input, rows, conflict }) => ({
+    ...input, rows: conflict ? [...rows.values()].map(unresolved) : [...rows.values()],
+  })).sort((a, b) => a.signalDate.localeCompare(b.signalDate))
+}
+
+const minimumSignalDays = 120
+const minimumFormalCandidates = 300
+// Conservative research-only gate. Test the unrounded fraction, not the UI text.
+const minimumCoverage = 95
+
+function calibrationFor(inputs: PromotionInput[]): PromotionReview['calibration'] {
+  const versions = [...new Set(inputs.map((input) => input.ruleVersion))].sort((a, b) => versionRank(b) - versionRank(a))
+  const byRuleVersion = versions.map((ruleVersion): CalibrationSample => {
+    const samples = inputs.filter((input) => input.ruleVersion === ruleVersion)
+    let signalDays = 0
+    let valid = 0
+    let total = 0
+    for (const input of samples) {
+      const formal = input.rows.filter((row) => row.population === 'formal')
+      const resolved = formal.filter((row) => row.resultStatus !== 'unresolved' && Number.isFinite(row.promotionScore))
+      if (resolved.length) signalDays++
+      total += formal.length
+      valid += resolved.length
+    }
+    return {
+      ruleVersion, signalDays, validFormalCandidates: valid, formalCandidates: total,
+      coverage: total ? r2(100 * valid / total) : 0,
+      ready: /^limit-ladder-v[1-9]\d*$/.test(ruleVersion) && signalDays >= minimumSignalDays &&
+        valid >= minimumFormalCandidates && valid * 100 >= minimumCoverage * total,
+    }
+  })
+  const latest = byRuleVersion[0]
+  const ready = latest?.ready ?? false
+  const status = ready ? 'calibration-ready'
+    : latest && latest.signalDays >= 20 && latest.validFormalCandidates >= 50 ? 'developing' : 'early'
+  const summary = latest ? `${latest.ruleVersion}：${latest.signalDays} 个有效信号日、${latest.validFormalCandidates}/${latest.formalCandidates} 个有效正式候选，覆盖率 ${latest.coverage}%。` : ''
+  return {
+    ruleVersion: latest?.ruleVersion ?? null, byRuleVersion, ready, status,
+    minimumSignalDays, minimumFormalCandidates, minimumCoverage,
+    note: summary + (ready ? '仅允许受控研究，仍需保留留出期。'
+      : '未达到同一版本 120 个有效信号日、300 个有效正式候选和 95% 覆盖率的研究门槛，只做描述性复盘。'),
   }
-  return [...selected.values()].sort((a, b) => a.signalDate.localeCompare(b.signalDate))
 }
 
 function wilsonInterval(promoted: number, valid: number): [number | null, number | null] {
@@ -356,15 +430,12 @@ function buildRecommendations(
   overall: PromotionMetric,
   byLane: Array<PromotionGroup & { fromBoards: number }>,
   byScoreBucket: PromotionGroup[],
-  signalDays: number,
-  formalCandidates: number,
+  calibration: PromotionReview['calibration'],
   trade: TradeMetric,
 ): string[] {
   const recommendations: string[] = []
-  if (formalCandidates < 300 || signalDays < 120) {
-    recommendations.push(
-      `当前仅${signalDays}个信号日、${formalCandidates}个正式候选，未达到120个交易日/300个候选的校准门槛；只做记录，不自动改权重。`,
-    )
+  if (!calibration.ready || calibration.byRuleVersion.length !== 1) {
+    return [calibration.note, '跨版本汇总只用于描述；不得混合样本调整权重或门槛。']
   }
   const laneReady = byLane.filter((group) => group.valid >= 5 && group.promotionRate != null)
   if (laneReady.length >= 2) {
@@ -390,7 +461,15 @@ function buildRecommendations(
   return recommendations
 }
 
-export function buildPromotionReview(inputs: PromotionInput[]): PromotionReview {
+export function buildPromotionReview(rawInputs: PromotionInput[]): PromotionReview {
+  const distinct = uniqueInputs(rawInputs)
+  const calibration = calibrationFor(distinct)
+  const selected = new Map<string, PromotionInput>()
+  for (const input of distinct) {
+    const current = selected.get(input.signalDate)
+    if (!current || newerInput(input, current)) selected.set(input.signalDate, input)
+  }
+  const inputs = [...selected.values()]
   const formalRows = inputs.flatMap((input) => input.rows.filter((row) => row.population === 'formal'))
   const waitOpenRows = inputs.flatMap((input) => input.rows.filter((row) => row.population === 'wait-open'))
   const byLane = [...new Set(formalRows.map((row) => row.fromBoards))]
@@ -403,19 +482,11 @@ export function buildPromotionReview(inputs: PromotionInput[]): PromotionReview 
   const byMarketCycle = groupsBy(formalRows, (row) => row.marketCycle)
   const byHeightTier = groupsBy(formalRows, (row) => row.heightTier)
   const bySizeBucket = groupsBy(formalRows, (row) => row.sizeBucket)
-  const minimumSignalDays = 120
-  const minimumFormalCandidates = 300
-  const ready = inputs.length >= minimumSignalDays && formalRows.length >= minimumFormalCandidates
-  const status = ready
-    ? 'calibration-ready'
-    : inputs.length >= 20 && formalRows.length >= 50
-      ? 'developing'
-      : 'early'
   const overall = metric(formalRows)
   const trade = tradeMetric(formalRows)
   return {
     generatedAt: new Date().toISOString(),
-    ruleVersions: [...new Set(inputs.map((input) => input.ruleVersion))].sort(),
+    ruleVersions: calibration.byRuleVersion.map((sample) => sample.ruleVersion),
     latestSignalDate: inputs.at(-1)?.signalDate ?? null,
     latestTradeDate: inputs.at(-1)?.tradeDate ?? null,
     sample: {
@@ -432,28 +503,15 @@ export function buildPromotionReview(inputs: PromotionInput[]): PromotionReview 
     byMarketCycle,
     byHeightTier,
     bySizeBucket,
-    calibration: {
-      status,
-      ready,
-      minimumSignalDays,
-      minimumFormalCandidates,
-      note: ready
-        ? '样本达到校准门槛，可进行受控的权重/阈值实验，但仍需保留留出期。'
-        : '样本未达到长期校准门槛，只能做描述性复盘。',
-    },
-    recommendations: buildRecommendations(
-      overall,
-      byLane,
-      byScoreBucket,
-      inputs.length,
-      formalRows.length,
-      trade,
-    ),
+    calibration,
+    recommendations: buildRecommendations(overall, byLane, byScoreBucket, calibration, trade),
     sources: inputs.map((input) => ({
       signalDate: input.signalDate,
       tradeDate: input.tradeDate,
       ruleVersion: input.ruleVersion,
       sourcePath: input.sourcePath,
+      signalRevision: input.signalRevision,
+      signalHash: input.signalHash,
       formalCandidates: input.rows.filter((row) => row.population === 'formal').length,
       formalPromotionRate: metric(input.rows.filter((row) => row.population === 'formal')).promotionRate,
     })),
@@ -520,7 +578,8 @@ ${review.recommendations.map((item) => `- ${item}`).join('\n')}
 
 - 正式候选：天梯 population=formal，只统计次日是否达到目标连板数。
 - 晋级率：晋级 ÷ 有效结果；未解析结果不进入分母，但计入覆盖率。
-- 同一信号日存在多个规则版本时，只保留最高规则版本，避免重复计数。
+- 总体复盘按信号日保留最高版本；校准按规则版本分别计数，仅最高版本决定当前状态。每个正式候选在同一信号日、同一版本内按代码去重。
+- 归档必须匹配次一交易日及事前冻结的版本、修订和 SHA-256；缺失或冲突标为未解析。只有可核对评分且已解析的正式候选计入校准；研究门槛为 120 个有效信号日、300 个有效候选、覆盖率至少 95%。
 - 本报告用于研究和受控实验，不直接修改战法参数，也不构成交易建议。
 `
 }
