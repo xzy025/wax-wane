@@ -2,20 +2,15 @@
 // 固化"K型分化/抱团"分析为可复用的每日数据(而非每次临时口头问)。
 //
 // 触发=按需(GET /api/screener/market-structure),复用 createCache + 盘后长 TTL,
-// 每次成功计算落盘 docs/screener/structure-<today>.json 供冷启动/抓取失败兜底。
-import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'fs'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-import { createCache, sessionTtl, isArchiveWindow } from '../lib/cache'
-import { todayShanghai } from '../lib/time'
-import { mayReplaceDatedArchive } from './archiveReplacement'
+// 验收盘后计算后才写入 docs/screener/structure-<today>.json。
+import { createMarketCache, sessionTtl } from '../lib/cache'
+import { captureMetadata, type MarketCapture } from './settlementClock'
+import { classifyCapture } from './settlementQuality'
+import { MARKET_ARCHIVE_ROOT as SCREENER_DIR, acceptMarketSeed, latestMarketArchive, writeMarketArchive } from './marketArchiveStore'
 import { fetchSentiment, type SentimentData } from './kaipanla'
 import { fetchRotation, type RotationBoard } from './rotation'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const SCREENER_DIR = join(__dirname, '..', '..', 'docs', 'screener')
 const CLOSED_TTL = 12 * 3_600_000 // 盘后长 TTL,同 screener/forward,避免盘后反复打接口
-const STRUCTURE_RE = /^structure-(\d{4}-\d{2}-\d{2})\.json$/
 const TOP_N = 5 // Top HS/LS 板块展示上限
 
 export interface MarketStructureBoard {
@@ -28,7 +23,9 @@ export interface MarketStructureBoard {
   shortExcess?: number
 }
 
-export interface MarketStructureSummary {
+export interface MarketStructureSummary extends MarketCapture {
+  volumeProgress?: number
+  volumeAdjusted?: boolean
   asof: string
   dataAsOf?: string
   qualityPassed?: boolean
@@ -51,6 +48,7 @@ export interface MarketStructureSummary {
 }
 
 async function computeMarketStructure(): Promise<MarketStructureSummary> {
+  const startedAt = Date.now()
   const [sentiment, rotation] = await Promise.all([
     fetchSentiment().catch(() => null),
     fetchRotation('industry', 60, 5),
@@ -80,6 +78,9 @@ async function computeMarketStructure(): Promise<MarketStructureSummary> {
     // Rotation carries the actual last settled bar date.  Do not substitute
     // the wall-clock date when upstream data is still on the prior session.
     asof: rotation.asof,
+    ...captureMetadata(startedAt, rotation.provider, rotation.observedAt ?? null),
+    volumeProgress: rotation.volumeProgress,
+    volumeAdjusted: rotation.volumeAdjusted,
     dataAsOf: rotation.asof,
     qualityPassed: !rotation.quality.degraded,
     generatedAt: new Date().toISOString(),
@@ -98,21 +99,15 @@ async function computeMarketStructure(): Promise<MarketStructureSummary> {
     topHs: topBy(byQuad('hs')),
     topLs: topBy(byQuad('ls')),
   }
-  // 盘外(周末/工作日盘前)数据实为上一交易日,asof=today 落盘会错标日期,跳过(内存缓存照常)。
-  if (isArchiveWindow() && result.asof === todayShanghai()) writeStructureDisk(result)
-  return result
-}
-
-function writeStructureDisk(result: MarketStructureSummary): void {
-  try {
-    let previous: unknown = null
-    try { previous = JSON.parse(readFileSync(join(SCREENER_DIR, `structure-${result.asof}.json`), 'utf8')) } catch { /* missing */ }
-    if (!mayReplaceDatedArchive(result, previous, todayShanghai(), 'structure')) return
-    mkdirSync(SCREENER_DIR, { recursive: true })
-    writeFileSync(join(SCREENER_DIR, `structure-${result.asof}.json`), JSON.stringify(result, null, 2))
-  } catch (err) {
-    console.warn('[MarketStructure] 存档失败(非致命):', err)
+  const snapshot = classifyCapture(result, 'structure')
+  if (snapshot.archiveStage === 'settled') {
+    try {
+      writeMarketArchive(SCREENER_DIR, 'structure', snapshot)
+    } catch (err) {
+      console.warn('[MarketStructure] 存档失败(非致命):', err)
+    }
   }
+  return snapshot
 }
 
 function isStructureResult(v: unknown): v is MarketStructureSummary {
@@ -123,28 +118,12 @@ function isStructureResult(v: unknown): v is MarketStructureSummary {
 
 /** 读最新 structure-YYYY-MM-DD.json(冷启动种子 + 抓取失败兜底)。 */
 function loadLatestStructureDisk(): MarketStructureSummary | null {
-  let files: string[]
-  try {
-    files = readdirSync(SCREENER_DIR)
-  } catch {
-    return null
-  }
-  let latest = ''
-  for (const f of files) {
-    const m = STRUCTURE_RE.exec(f)
-    if (m && m[1] > latest) latest = m[1]
-  }
-  if (!latest) return null
-  try {
-    const raw = JSON.parse(readFileSync(join(SCREENER_DIR, `structure-${latest}.json`), 'utf8'))
-    if (!isStructureResult(raw)) return null
-    return { ...raw, fromCache: true }
-  } catch {
-    return null
-  }
+  const raw = latestMarketArchive(SCREENER_DIR, 'structure', isStructureResult)
+  return raw ? { ...raw, fromCache: true } : null
 }
 
-const structureCache = createCache<MarketStructureSummary>({
+const structureCache = createMarketCache<MarketStructureSummary>({
+  acceptSeed: acceptMarketSeed,
   name: 'MarketStructure',
   ttl: sessionTtl(120_000, CLOSED_TTL),
   fetcher: computeMarketStructure,

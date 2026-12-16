@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { setTradingCalendarForTests } from './tradingCalendar'
 
 const memory = vi.hoisted(() => ({ writes: [] as string[] }))
 vi.mock('fs', async (original) => ({
@@ -20,8 +21,24 @@ vi.mock('fs', async (original) => ({
 
 import { getSettledArchiveSchedulerStatus, resetSettledArchiveScheduler, runSettledArchiveSchedulerTick } from './settlementArchive'
 
+afterEach(() => {
+  resetSettledArchiveScheduler()
+  setTradingCalendarForTests(null)
+  memory.writes.length = 0
+})
+
+it('does not resurrect a completed settlement without calendar coverage', async () => {
+  setTradingCalendarForTests({ source: 'weekday-estimate', isKnownDate: () => false, isTradingDay: () => true })
+  await runSettledArchiveSchedulerTick(Date.parse('2026-08-31T23:40:00+08:00'))
+  expect(getSettledArchiveSchedulerStatus()).toMatchObject({
+    action: 'partial', completionLevel: 'core-incomplete', error: expect.stringContaining('日历'),
+  })
+  expect(memory.writes).toEqual([])
+})
+
 it('revalidates persisted completed state even after the retry deadline', async () => {
   resetSettledArchiveScheduler()
+  setTradingCalendarForTests({ source: 'exchange-fixture', isKnownDate: (d) => d === '2026-08-31', isTradingDay: () => true })
   await runSettledArchiveSchedulerTick(Date.parse('2026-08-31T23:40:00+08:00'))
   expect(getSettledArchiveSchedulerStatus()).toMatchObject({
     action: 'partial', completionLevel: 'core-incomplete', terminalReason: 'deadline-exceeded',

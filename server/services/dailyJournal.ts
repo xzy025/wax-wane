@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
+import { validSettlementArchive } from './settlementQuality'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_ROOT = join(__dirname, '..', '..', 'docs', 'screener')
@@ -92,14 +93,14 @@ function buildDigest(date: string, root: string, review: Json): string[] {
   )
 
   const checks: Array<[string, Json | null, boolean]> = [
-    ['选股', snap, snap?.asof === date],
-    ['结构', structure, (structure?.asof ?? structure?.date) === date],
-    ['节奏', tempo, tempo?.asof === date],
+    ['选股', snap, validSettlementArchive(snap, date, 'screener')],
+    ['结构', structure, validSettlementArchive(structure, date, 'structure')],
+    ['节奏', tempo, validSettlementArchive(tempo, date, 'tempo')],
     ['复盘', review, true],
-    ['战绩', forward, forward?.asof === date],
+    ['战绩', forward, validSettlementArchive(forward, date, 'forward')],
   ]
   const ok = checks.filter(([, file, asof]) => file && asof).length
-  const detail = checks.map(([name, file, asof]) => `${name}${file ? (asof ? '✅' : '⚠asof') : '❌'}`).join(' ')
+  const detail = checks.map(([name, file, asof]) => `${name}${file ? (asof ? '✅' : '⚠未核实') : '❌'}`).join(' ')
   const reconstructed = structure?.reconstructed ? `|structure 重构档(${structure.boardSource})` : ''
   const universeWarning = snap && typeof snap.universe === 'number' && snap.universe < 3000
     ? '|⚠universe 降级档'
@@ -126,6 +127,9 @@ export function syncDailyJournal(date: string, root = DEFAULT_ROOT): DailyJourna
     return { written: false, action: 'skipped', reason: 'narrative-unavailable', path }
   }
 
+  if (!validSettlementArchive(review, date, 'review')) {
+    return { written: false, action: 'skipped', reason: 'review-unverified', path }
+  }
   const weekday = ['日', '一', '二', '三', '四', '五', '六'][
     new Date(`${date}T12:00:00+08:00`).getUTCDay()
   ]

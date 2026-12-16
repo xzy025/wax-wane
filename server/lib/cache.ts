@@ -13,17 +13,15 @@
 //   3. Serve-stale-on-error — if a refresh throws (e.g. provider rate-limited
 //      us), we return the last good value instead of failing the request.
 
-import { isTradingDayAt } from '../services/tradingCalendar'
+import { isTradingDayAt, shanghaiClockAt } from '../services/tradingCalendar'
+import { marketCaptureKey } from '../services/settlementClock'
 
 export interface ShanghaiClock { day: number; minutes: number }
 
 /** Minutes since midnight in the Asia/Shanghai timezone, plus weekday (0=Sun). */
 export function shanghaiClock(): ShanghaiClock {
-  const now = new Date()
-  // Shanghai is UTC+8 year-round (no DST), so a fixed offset is exact.
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60_000
-  const sh = new Date(utcMs + 8 * 3_600_000)
-  return { day: sh.getDay(), minutes: sh.getHours() * 60 + sh.getMinutes() }
+  const { day, minutes } = shanghaiClockAt()
+  return { day, minutes }
 }
 
 /** True during the A-share trading window (Mon–Fri, 09:30–15:00 CST). */
@@ -40,7 +38,7 @@ export function isAShareSession(): boolean {
  * 2026-07-05.json 幻影快照进磁盘+PG,污染 appearStreak/forward)。盘中/盘后照常落盘。
  * 无参数调用使用统一交易日历;clock 参数仅供测试注入,此时按传入 weekday 判定。
  */
-export function isArchiveWindow(clock: { day: number; minutes: number } = shanghaiClock()): boolean {
+export function isArchiveWindow(clock?: ShanghaiClock): boolean {
   const current = clock ?? shanghaiClock()
   if (current.day === 0 || current.day === 6) return false
   if (!clock && !isTradingDayAt()) return false
@@ -76,6 +74,8 @@ export interface CacheOptions<T> {
    * NOT re-arm the seed, so a forced refresh re-fetches instead of re-serving it.
    */
   fallback?: () => T | null
+  /** An old snapshot can be useful on errors without suppressing a fresh request. */
+  acceptSeed?: (value: T) => boolean
 }
 
 export interface Cache<T> {
@@ -123,7 +123,7 @@ export function createCache<T>(opts: CacheOptions<T>): Cache<T> {
       if (!seeded && value === null && opts.fallback) {
         seeded = true
         const seed = opts.fallback()
-        if (seed != null) {
+        if (seed != null && (!opts.acceptSeed || opts.acceptSeed(seed))) {
           value = seed
           timestamp = Date.now()
         }
@@ -194,5 +194,28 @@ export function createCache<T>(opts: CacheOptions<T>): Cache<T> {
       timestamp = Date.now()
       seeded = true
     },
+  }
+}
+
+
+/**
+ * Only opt in feeds that participate in daily settlement. The old cache (and
+ * any in-flight request) remains isolated from the next Shanghai date/phase.
+ * In particular, the long closed TTL cannot turn a 14:59 preview into a close.
+ */
+export function createMarketCache<T>(opts: CacheOptions<T> & { splitAtClose?: boolean }): Cache<T> {
+  let slot: { key: string; cache: Cache<T> } | undefined
+  function current() {
+    const key = marketCaptureKey(Date.now(), opts.splitAtClose)
+    if (slot?.key !== key) slot = { key, cache: createCache(opts) }
+    return slot.cache
+  }
+  return {
+    get: () => current().get(),
+    peek: () => current().peek(),
+    ageMs: () => current().ageMs(),
+    clear: () => current().clear(),
+    expire: () => current().expire(),
+    set: (value) => current().set(value),
   }
 }

@@ -1,12 +1,25 @@
-import { describe, expect, it } from 'vitest'
-import { LadderFormalEligibilityError } from './limitLadder'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setTradingCalendarForTests } from './tradingCalendar'
+import { buildOutcomeSummary, LadderFormalEligibilityError, settleNextDayFromSnapshots, LIMIT_LADDER_RULE_VERSION } from './limitLadder'
 import {
+  hasRequiredArchives,
   isSettledArchiveWindowAt,
   runSettledArchivePipeline,
   type SettlementArchiveDeps,
 } from './settlementArchive'
 
 const date = '2026-08-31'
+const friday = '2026-08-28'
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(date + 'T15:20:00+08:00'))
+  setTradingCalendarForTests({ source: 'exchange-fixture', isKnownDate: () => true,
+    isTradingDay: (d) => ['2026-08-27', friday, date].includes(d) })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  setTradingCalendarForTests(null)
+})
 
 function depsFor(archives = new Set<string>()): SettlementArchiveDeps {
   const result = (name: string) => async () => {
@@ -26,7 +39,7 @@ function depsFor(archives = new Set<string>()): SettlementArchiveDeps {
     fetchDailyReview: result('review'),
     fetchScreenerForward: result('forward'),
     fetchLimitLadderAnalysis: result('ladder'),
-    fetchLimitLadderNextDay: async () => undefined,
+    fetchLimitLadderNextDay: async () => { throw new Error('unexpected next-day request') },
     listLimitLadderArchiveDates: () => [],
     loadPromotionInputs: () => [],
     buildPromotionReview: () => ({}) as never,
@@ -36,6 +49,82 @@ function depsFor(archives = new Set<string>()): SettlementArchiveDeps {
 }
 
 describe('settled archive pipeline', () => {
+  it('refuses an unconfirmed calendar, wrong target, holiday or pre-close invocation before any work', async () => {
+    const archives = new Set<string>()
+    const deps = depsFor(archives)
+    const nowMs = Date.parse(date + 'T10:00:00+08:00')
+    expect((await runSettledArchivePipeline(date, deps, { nowMs })).action).toBe('partial')
+    expect((await runSettledArchivePipeline(friday, deps)).action).toBe('partial')
+    setTradingCalendarForTests({ source: 'estimate', isKnownDate: () => false, isTradingDay: () => true })
+    expect(isSettledArchiveWindowAt()).toBe(false)
+    expect((await runSettledArchivePipeline(date, deps)).action).toBe('partial')
+    setTradingCalendarForTests({ source: 'holiday', isTradingDay: () => false })
+    expect((await runSettledArchivePipeline(date, deps)).action).toBe('partial')
+    expect(archives.size).toBe(0)
+  })
+
+  it('skips absent private components but never generates a forward from an absent screener', async () => {
+    const archives = new Set<string>()
+    const deps = depsFor(archives)
+    delete deps.scanScreener
+    const result = await runSettledArchivePipeline(date, deps)
+    expect(result.action).toBe('completed')
+    expect(archives.has('forward')).toBe(false)
+    expect(hasRequiredArchives(date, deps)).toBe(true)
+    archives.delete('review')
+    expect(hasRequiredArchives(date, deps)).toBe(false)
+  })
+
+  it('never counts a preview as a settled review or writes its journal', async () => {
+    const archives = new Set<string>()
+    const deps = depsFor(archives)
+    deps.fetchDailyReview = async () => {
+      archives.add('review')
+      return { asof: date, archiveStage: 'preview' } as never
+    }
+    const journal = vi.spyOn(deps, 'syncDailyJournal')
+    const result = await runSettledArchivePipeline(date, deps)
+    expect(result.action).toBe('partial')
+    expect(journal).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates adjacent signal dates and checks a real typed settlement, not just a fulfilled promise', async () => {
+    const deps = depsFor()
+    deps.listLimitLadderArchiveDates = () => [friday, date, friday, '2026-08-27']
+    const outcome = {
+      signalDate: friday, tradeDate: date, signalRevision: 1, signalHash: 'a'.repeat(64),
+      generatedAt: new Date().toISOString(), ruleVersion: LIMIT_LADDER_RULE_VERSION,
+      rows: [], summary: buildOutcomeSummary([]),
+    }
+    const result = settleNextDayFromSnapshots({ signalDate: friday, tradeDate: date, baseRows: [], outcome })
+    const next = vi.fn(async () => result)
+    deps.fetchLimitLadderNextDay = next
+    const run = () => runSettledArchivePipeline(date, deps)
+    expect((await run()).steps.find((s) => s.name === 'previous-outcome')?.status).toBe('completed')
+    expect(next).toHaveBeenCalledExactlyOnceWith(friday)
+    for (const wrong of [
+      { ...result, stage: 'open' as const }, { ...result, outcome: null },
+      { ...result, outcome: { ...outcome, signalHash: undefined } },
+      { ...result, outcome: { ...outcome, generatedAt: new Date(Date.now() + 1).toISOString() } },
+      { ...result, outcome: { ...outcome, tradeDate: friday } },
+    ]) {
+      deps.fetchLimitLadderNextDay = async () => wrong
+      expect(await run()).toMatchObject({ action: 'partial', completionLevel: 'core-complete-with-gaps' })
+    }
+  })
+
+  it('does not substitute an older archive or assume a missing day was closed', async () => {
+    const deps = depsFor()
+    const next = vi.spyOn(deps, 'fetchLimitLadderNextDay')
+    deps.listLimitLadderArchiveDates = () => ['2026-08-27', date, '2026-09-01']
+    const run = () => runSettledArchivePipeline(date, deps)
+    await run()
+    setTradingCalendarForTests({ source: 'incomplete', isKnownDate: (d) => d !== '2026-08-29', isTradingDay: (d) => d === date || d === friday })
+    deps.listLimitLadderArchiveDates = () => [friday]
+    await run()
+    expect(next).not.toHaveBeenCalled()
+  })
+
   it('does not retry a formally ineligible previous ladder as an upstream failure', async () => {
     const deps = depsFor()
     deps.listLimitLadderArchiveDates = () => ['2026-08-28']

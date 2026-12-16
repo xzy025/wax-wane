@@ -6,7 +6,7 @@ import { EM_HEADERS, SINA_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { staleSourceQuality } from '../lib/lastGood'
 import { fetchWithProxy } from '../lib/llm'
-import { createCache, sessionTtl } from '../lib/cache'
+import { createCache, createMarketCache, sessionTtl } from '../lib/cache'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import {
   fetchTencentQuotesByCodes,
@@ -14,6 +14,7 @@ import {
   type TencentSpotQuote,
 } from '../market-data/tencentQuote'
 import { todayShanghai } from '../lib/time'
+import { inSettlementWindow } from './settlementClock'
 import {
   createComponentQuality,
   unavailableComponent,
@@ -59,6 +60,8 @@ async function fetchMarketJson<T>(
 
 export interface IndexQuote {
   dataAsOf?: string | null
+  /** Exchange-local observation from the quote, not a publication timestamp. */
+  quoteTime?: string | null
   code: string
   name: string
   price: number
@@ -131,8 +134,9 @@ export interface AShareData {
 // /api/ashare call fans out to ~10 upstream requests, so a long off-hours TTL
 // is what keeps this review app under the free-API rate limits.
 
-const ashareCache = createCache<AShareData>({
+const ashareCache = createMarketCache<AShareData>({
   name: 'AShare',
+  splitAtClose: true,
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchAShareDataFresh,
 })
@@ -178,6 +182,7 @@ interface EMIndexItem {
   readonly f104?: number // advance count
   readonly f105?: number // decline count
   readonly f106?: number // flat count
+  readonly f124?: number // quote observation, Unix seconds
 }
 
 /** East Money limit pool API response item. */
@@ -217,6 +222,7 @@ function toStr(v: unknown): string {
 // ── Fetchers ───────────────────────────────────────────────
 
 interface IndicesAndBreadth {
+  receivedAt: string
   indices: IndexQuote[]
   advance: number | null
   decline: number | null
@@ -230,6 +236,7 @@ function indexQuoteFromTencent(quote: TencentSpotQuote): IndexQuote {
   return {
     code: quote.code,
     dataAsOf: quote.tradeDate,
+    quoteTime: quote.quoteTime,
     name: quote.name,
     price: quote.price,
     changePct: quote.changePct,
@@ -273,6 +280,7 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
       .filter((quote) => ['000001', '399001', '399006'].includes(quote.code) && quote.price > 0)
       .map(indexQuoteFromTencent)
     if (indices.length > 0) {
+      const receivedAt = new Date().toISOString()
       let breadth: { advance: number; decline: number; flat: number } | null = null
       try {
         // Breadth is optional. A hung East Money ulist must not hide index quotes
@@ -283,6 +291,7 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
       }
       return {
         indices,
+        receivedAt,
         advance: breadth?.advance ?? null,
         decline: breadth?.decline ?? null,
         flat: breadth?.flat ?? null,
@@ -338,6 +347,7 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
         indices.push({
           code: meta.code,
           dataAsOf: /^\d{4}-\d{2}-\d{2}$/.test(parts[30] ?? '') ? parts[30] : null,
+          quoteTime: parts[31] ?? null,
           name: meta.name,
           price,
           changePct: prevClose ? ((price - prevClose) / prevClose) * 100 : 0,
@@ -354,6 +364,7 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
       if (indices.length > 0) {
         return {
           indices,
+          receivedAt: new Date().toISOString(),
           advance: null,
           decline: null,
           flat: null,
@@ -385,9 +396,12 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
         for (const item of diff) {
           const code = toStr(item.f12)
           if (['000001', '399001', '399006'].includes(code)) {
+            const observed = typeof item.f124 === 'number' && Number.isSafeInteger(item.f124) &&
+              item.f124 > 0 && item.f124 < 10_000_000_000
+              ? new Date(item.f124 * 1000 + 8 * 3600_000).toISOString() : null
             indices.push({
-              dataAsOf: typeof (item as unknown as { f124?: number }).f124 === 'number'
-                ? new Date(((item as unknown as { f124: number }).f124 * 1000) + 8 * 3600_000).toISOString().slice(0, 10) : null,
+              dataAsOf: observed?.slice(0, 10) ?? null,
+              quoteTime: observed?.slice(11, 19) ?? null,
               code,
               name: toStr(item.f14),
               price: toNum(item.f2),
@@ -411,6 +425,7 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
         if (indices.length > 0) {
           return {
             indices,
+            receivedAt: new Date().toISOString(),
             advance,
             decline,
             flat,
@@ -1587,6 +1602,8 @@ export async function fetchIndexKline(secid: string, count: number): Promise<Ind
   }
   // 东财镜像轮换。盘中丢掉 push2delay，避免把约 15 分钟延迟的 bar 当成实时。
   for (const host of liveQuoteHosts(INDEX_KLINE_HOSTS)) {
+    // At 15:10 the delayed mirror can still describe a 14:55 bar.
+    if (host.includes('push2delay') && inSettlementWindow()) continue
     const url = `https://${host}/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=0&end=20500101&lmt=${count}`
     try {
       const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
@@ -1815,12 +1832,12 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
     derived = false,
   ) => createComponentQuality(name, { source, status, asOf, receivedAt, warnings, derived })
   const quality: AShareData['quality'] = {
-    indices: component(
-      'indices',
-      breadth.source,
-      breadth.source === 'sina' ? 'degraded' : 'full',
-      breadth.warnings,
-    ),
+    indices: createComponentQuality('indices', {
+      source: breadth.source, status: breadth.source === 'sina' ? 'degraded' : 'full',
+      warnings: breadth.warnings, receivedAt: breadth.receivedAt,
+      asOf: breadth.indices.every((index) => index.dataAsOf === breadth.indices[0].dataAsOf)
+        ? breadth.indices[0].dataAsOf ?? null : null,
+    }),
     breadth: breadth.advance != null && breadth.decline != null && breadth.flat != null
       ? component('breadth', breadth.breadthSource, 'full')
       : unavailableComponent('breadth', breadth.breadthSource, '市场涨跌家数未由当前指数源提供', {

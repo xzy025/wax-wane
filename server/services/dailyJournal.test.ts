@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { installCaptureFixture } from '../fixtures/marketCapture'
 import { syncDailyJournal } from './dailyJournal'
 
+const sample = installCaptureFixture('2026-08-31')
 let roots: string[] = []
 
 afterEach(() => {
@@ -15,9 +17,9 @@ function fixtureRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'daily-journal-'))
   roots.push(root)
   writeFileSync(join(root, 'review-2026-08-31.json'), JSON.stringify({
-    asof: '2026-08-31',
+    ...sample.review,
     ashare: {
-      indices: [{ name: '上证', changePct: 1.2 }],
+      ...sample.review.ashare,
       totalTurnover: 2_000_000_000_000,
       limitUp: 50,
       limitDown: 3,
@@ -32,14 +34,15 @@ function fixtureRoot(): string {
   }), 'utf8')
   writeFileSync(join(root, '2026-08-31.json'), JSON.stringify({
     asof: '2026-08-31',
+    closed: true, signalState: 'confirmed', marketDataAsOf: '2026-08-31', dataQuality: { passed: true },
     regime: { phase: 'repair', temperature: 60, marketChgPct: 1, marketTrend: 'strong' },
     universe: 5000,
     breakout: [{ name: '样本', score: 80 }],
   }), 'utf8')
-  writeFileSync(join(root, 'structure-2026-08-31.json'), JSON.stringify({ asof: '2026-08-31' }), 'utf8')
-  writeFileSync(join(root, 'tempo-2026-08-31.json'), JSON.stringify({ asof: '2026-08-31' }), 'utf8')
+  writeFileSync(join(root, 'structure-2026-08-31.json'), JSON.stringify(sample.structure), 'utf8')
+  writeFileSync(join(root, 'tempo-2026-08-31.json'), JSON.stringify(sample.tempo), 'utf8')
   writeFileSync(join(root, 'forward-2026-08-31.json'), JSON.stringify({
-    asof: '2026-08-31',
+    ...sample.forward,
     overall: { n: 1, winRate: 50, expectancyR: 0.2, stopRate: 20 },
     hold: 20,
   }), 'utf8')
@@ -56,7 +59,7 @@ describe('daily journal materialization', () => {
     expect(initial).toContain('落盘核验:5/5')
 
     writeFileSync(join(root, 'review-2026-08-31.json'), JSON.stringify({
-      asof: '2026-08-31',
+      ...sample.review,
       narrative: {
         tone: '更新',
         markdown: '**一句话定调**: 更新。\n\n### 今日主线\n- 新主线。\n\n### 明日关注\n- 新关注。',
@@ -68,6 +71,12 @@ describe('daily journal materialization', () => {
     expect(updated).toContain('**一句话定调**: 更新。')
     const datedEntries = updated.match(/^## 2026-08-31\(/gm) ?? []
     expect(datedEntries.length).toBe(1)
+  })
+
+  it('never turns a same-date legacy preview narrative into a daily journal', () => {
+    const root = fixtureRoot()
+    writeFileSync(join(root, 'review-2026-08-31.json'), JSON.stringify({ asof: '2026-08-31', narrative: { markdown: '旧叙事' } }))
+    expect(syncDailyJournal('2026-08-31', root)).toMatchObject({ written: false, reason: 'review-unverified' })
   })
 
   it('does not invent a journal entry when the LLM narrative is unavailable', () => {

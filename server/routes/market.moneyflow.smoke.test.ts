@@ -20,7 +20,7 @@ vi.mock('../services/lhbCapture', async (original) => {
   const real = await original<typeof import('../services/lhbCapture')>()
   return {
     ...real,
-    loadLhbCapture: (date: string) => real.createLhbCaptureStore(mock.root).load(date),
+    loadLhbCapture: (date: string, asOf?: string) => real.createLhbCaptureStore(mock.root).load(date, asOf),
     saveLhbCapture: (input: import('../services/lhbCapture').LhbCapture) =>
       real.createLhbCaptureStore(mock.root).save(input),
   }
@@ -68,6 +68,7 @@ vi.mock('../strategy/loader', () => ({ getStrategy: vi.fn() }))
 import market from './market'
 import { clearMoneyFlowCache } from '../services/moneyflow'
 import { buildLhbIndex } from '../services/lhbHistory'
+import { setTradingCalendarForTests } from '../services/tradingCalendar'
 
 it('serves and replays a fully offline 3-day board through HTTP without duplicate provider calls', async () => {
   mock.root = mkdtempSync(join(tmpdir(), 'wax-http-lhb-'))
@@ -102,6 +103,22 @@ it('serves and replays a fully offline 3-day board through HTTP without duplicat
     expect(mock.upstream).toHaveBeenCalledTimes(9)
     expect(mock.calendar).toHaveBeenCalledOnce()
     for (const date of dates) expect(readdirSync(join(mock.root, date))).toHaveLength(1)
+    // A warm display cache and a later historical backfill must never leak into a strict replay.
+    setTradingCalendarForTests({ source: 'test', isKnownDate: () => true, isTradingDay: (day) => dates.includes(day) })
+    const replay = base + '/api/moneyflow/replay?date=' + dates[0] + '&window=3&code=600000'
+    const cutoff = '&asOf=' + encodeURIComponent(dates[0] + 'T17:00:00+08:00')
+    expect((await fetch(replay)).status).toBe(400)
+    expect((await fetch(board + cutoff)).status).toBe(400)
+    expect((await fetch(replay + cutoff + '&source=other')).status).toBe(400)
+    expect((await fetch(replay + cutoff + '&window=1')).status).toBe(400)
+    expect(await (await fetch(replay + cutoff)).json()).toMatchObject({ status: 'unavailable', factor: null,
+      coverage: { expected: 3, verified: 0, missingDates: [...dates].reverse() } })
+    expect(await (await fetch(replay + '&asOf=' + new Date().toISOString())).json()).toMatchObject({
+      status: 'available', factor: { netSum: 180, instNetSum: 15, onDays: 3 },
+      manifest: { windowDates: [...dates].reverse() },
+    })
+    expect(mock.calendar).toHaveBeenCalledOnce()
+    expect(mock.upstream).toHaveBeenCalledTimes(9)
     expect((await fetch(base + '/api/refresh?market=moneyflow', { method: 'POST' })).status).toBe(200)
     clearMoneyFlowCache()
     mock.upstream.mockRejectedValue(new Error('No provider access on replay'))
@@ -112,6 +129,7 @@ it('serves and replays a fully offline 3-day board through HTTP without duplicat
     expect(mock.upstream).toHaveBeenCalledTimes(9)
     expect(mock.exchange).not.toHaveBeenCalled()
   } finally {
+    setTradingCalendarForTests(null)
     server.closeAllConnections()
     server.close()
     clearMoneyFlowCache()

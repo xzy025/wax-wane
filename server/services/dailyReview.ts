@@ -4,11 +4,8 @@
 // 数据区=规则聚合(8 源 allSettled,单源失败该段消失,绝不拖垮整卡;内置规则日历
 // 保证卡永不全空)。叙事段=LLM 每天盘后生成一次:当日磁盘存档就是叙事的持久层,
 // 盘中刷新只更新数据区、复用已有叙事,避免短 TTL 反复打 LLM。
-// 全流程照 marketStructure.ts 模板:compute → 落盘 review-<date>.json → 冷启动磁盘种子。
-import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'fs'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-import { createCache, sessionTtl, shanghaiClock, isArchiveWindow } from '../lib/cache'
+// 盘中结果只进预览缓存；核实盘后报价时点后才写入 review-<date>.json。
+import { createMarketCache, sessionTtl, shanghaiClock } from '../lib/cache'
 import { llmComplete, isLLMConfigured } from '../lib/llmComplete'
 import { fetchIndexQuotes, type IndexQuote, type IndexSpec } from './emQuotes'
 import { fetchUSData } from './us'
@@ -16,7 +13,10 @@ import { fetchHKData } from './hk'
 import { fetchNewsFeed } from './news'
 import { fetchDragonTiger } from './moneyflow'
 import { fetchAShareData } from './ashare'
-import { mayReplaceDatedArchive } from './archiveReplacement'
+import { captureMetadata, captureTime, inSettlementWindow, type MarketCapture } from './settlementClock'
+import { SETTLEMENT_ARCHIVE_START_MINUTES } from './settlementArchiveRetry'
+import { classifyCapture } from './settlementQuality'
+import { MARKET_ARCHIVE_ROOT as SCREENER_DIR, acceptMarketSeed, latestMarketArchive, readMarketArchive, writeMarketArchive } from './marketArchiveStore'
 import { fetchMarketStructure } from './marketStructure'
 import { getStrategy } from '../strategy/loader'
 import {
@@ -29,10 +29,7 @@ import {
 } from './macroCalendar'
 import { buildReviewFacts, extractTone, REVIEW_SYSTEM_PROMPT } from './dailyReviewPrompt'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const SCREENER_DIR = join(__dirname, '..', '..', 'docs', 'screener')
 const CLOSED_TTL = 12 * 3_600_000 // 盘后长 TTL,同 structure
-const REVIEW_RE = /^review-(\d{4}-\d{2}-\d{2})\.json$/
 const NEWS_MAX = 6
 const DRAGON_TOP = 3 // 龙虎榜净买/净卖各取前 N
 
@@ -43,6 +40,8 @@ const ASIA_INDICES: IndexSpec[] = [
 ]
 
 export interface ReviewQuote {
+  dataAsOf?: string | null
+  quoteTime?: string | null
   code: string
   name: string
   price: number
@@ -76,13 +75,14 @@ export interface ReviewNarrative {
   generatedAt: string
 }
 
-export interface DailyReviewData {
+export interface DailyReviewData extends MarketCapture {
   asof: string
   marketDataAsOf?: string | null
   generatedAt: string
   overnight: ReviewQuote[] // 隔夜美股三大
   asia: ReviewQuote[] // 日经/KOSPI/恒指
   news: ReviewNewsItem[]
+  dragonTigerObservedAt?: string | null
   dragonTiger: ReviewDragonRow[] // 净买前3 + 净卖前3
   calendar: MacroEvent[] // 未来一周,已按重要度过滤
   calendarSource: MacroCalendarResult['source']
@@ -114,11 +114,11 @@ export interface DailyReviewData {
  * 叙事生成门控:仅交易日(周一~五)盘后 15:10 起(给收盘数据定盘留 10 分钟缓冲)。
  * 盘中不打 LLM(盘中刷新只更新数据区);周末不生成——数据仍是上一交易日的,
  * 若给周六/周日的 asof 配新叙事既冗余又错标日期,改为借用最近存档的叙事。
- * (法定节假日落在工作日时无交易日历可判,会按普通盘后处理,属已知局限。)
+ * 该纯函数只判断星期和分钟，实际生成另需交易日历与收盘行情验收。
  */
 export function shouldGenerateNarrative(day: number, minutes: number): boolean {
   if (day === 0 || day === 6) return false
-  return minutes >= 15 * 60 + 10
+  return minutes >= SETTLEMENT_ARCHIVE_START_MINUTES
 }
 
 /**
@@ -146,6 +146,7 @@ const toQuote = (q: IndexQuote): ReviewQuote => ({
 })
 
 async function computeDailyReview(): Promise<DailyReviewData> {
+  const startedAt = Date.now()
   const asof = todayShanghai()
   const [us, asiaQ, hk, news, lhb, cal, ashare, structure, rebound] = await Promise.allSettled([
     fetchUSData(),
@@ -172,7 +173,16 @@ async function computeDailyReview(): Promise<DailyReviewData> {
   // 龙虎榜通常在 16:30 后才逐步发布。只接受 tradeDate 与复盘日期一致的规范化单日榜，
   // 绝不把上一交易日榜单错标进今天的复盘。
   const lhbData = val(lhb)
-  const dt = lhbData?.tradeDate === asof ? [...lhbData.buy, ...lhbData.sell] : []
+  // Provisional, legacy and failed-to-persist boards remain visible intraday
+  // but cannot be presented as known facts in a settled narrative.
+  const lhbMs = captureTime(lhbData?.observedAt)
+  const verifiedLhb = lhbData?.tradeDate === asof && lhbData.window === 1 &&
+    lhbData.windowDates.length === 1 && lhbData.windowDates[0] === asof &&
+    lhbData.source !== 'exchange' && !lhbData.archiveError && lhbData.quality === 'verified' &&
+    lhbData.status === 'complete' && lhbMs >= Date.parse(asof + 'T15:00:00+08:00') &&
+    lhbMs <= Date.now() && todayShanghai(lhbMs) === asof
+  const dt = lhbData?.tradeDate === asof && (!inSettlementWindow(startedAt) || verifiedLhb)
+    ? [...lhbData.buy, ...lhbData.sell] : []
   const buys = dt
     .filter((x) => x.netAmt > 0)
     .sort((a, b) => b.netAmt - a.netAmt)
@@ -195,7 +205,7 @@ async function computeDailyReview(): Promise<DailyReviewData> {
   const ash = val(ashare)
   const ashareSec: DailyReviewData['ashare'] = ash
     ? {
-        indices: ash.indices.map(toQuote),
+        indices: ash.indices.map((q) => ({ ...toQuote(q), dataAsOf: q.dataAsOf, quoteTime: q.quoteTime })),
         totalTurnover: ash.totalTurnover,
         limitUp: ash.limitUpCount,
         limitDown: ash.limitDownCount,
@@ -204,7 +214,11 @@ async function computeDailyReview(): Promise<DailyReviewData> {
       }
     : null
 
-  const st = val(structure)
+  const received = ash?.quality.indices
+  const source = received?.status === 'full' && !received.stale && received.asOf === asof ? received.source : 'unverified'
+  const related = val(structure)
+  const st = related?.asof === asof && (!inSettlementWindow(startedAt) || related.archiveStage === 'settled')
+    ? related : null
   const chip = (b: { name: string; shortChg: number; todayChg: number }): ReviewBoardChip => ({
     name: b.name,
     shortChg: b.shortChg,
@@ -224,6 +238,7 @@ async function computeDailyReview(): Promise<DailyReviewData> {
 
   const data: DailyReviewData = {
     asof,
+    ...captureMetadata(startedAt, source, received?.receivedAt ?? null),
     marketDataAsOf: ash?.indices.length && ash.indices.every((index) => index.dataAsOf === ash.indices[0].dataAsOf)
       ? ash.indices[0].dataAsOf ?? null : null,
     generatedAt: new Date().toISOString(),
@@ -231,6 +246,7 @@ async function computeDailyReview(): Promise<DailyReviewData> {
     asia,
     news: newsItems,
     dragonTiger,
+    dragonTigerObservedAt: verifiedLhb ? lhbData.observedAt : null,
     calendar: calData.events,
     calendarSource: calData.source,
     ashare: ashareSec,
@@ -249,12 +265,14 @@ async function computeDailyReview(): Promise<DailyReviewData> {
   // 周末:非交易日不打 LLM,直接借用最近存档(通常是周五)的叙事。
   const { day, minutes } = shanghaiClock()
   const isWeekend = day === 0 || day === 6
-  const prior = loadReviewDisk(asof)
-  let narrative = prior?.narrative ?? null
+  const core = classifyCapture(data, 'review')
+  const prior = readMarketArchive(SCREENER_DIR, 'review', asof, isRenderableReview)
+  let narrative = prior?.archiveStage === 'settled' ? prior.narrative ?? null : null
   if (narrative === null && isWeekend) {
     narrative = loadLatestReviewDisk()?.narrative ?? null
   }
-  if (narrative === null && isLLMConfigured() && shouldGenerateNarrative(day, minutes)) {
+  if (core.archiveStage === 'settled' && narrative === null && isLLMConfigured() && shouldGenerateNarrative(day, minutes)) {
+    lastNarrativeAttempt = Date.now()
     const done = await llmComplete(buildReviewFacts(data), {
       system: REVIEW_SYSTEM_PROMPT,
       // Gemini 2.5 的思考 token 计入 max_tokens 预算:800 时可见输出在定调句即被截断
@@ -271,35 +289,18 @@ async function computeDailyReview(): Promise<DailyReviewData> {
       console.warn('[DailyReview] 叙事生成失败(非致命),本次仅数据区')
     }
   }
-  data.narrative = narrative
-
-  // 盘外不落盘:周末与工作日盘前(<09:30)数据实为上一交易日,以 today 为 asof 落盘会
-  // 错标日期/遮住真正的交易日存档(周五 01:53 刷新曾把周四数据存成 review-2026-07-10.json)。
-  if (isArchiveWindow()) writeReviewDisk(data)
-  return data
-}
-
-function writeReviewDisk(result: DailyReviewData): void {
-  try {
-    const previous = loadReviewDisk(result.asof)
-    // 拒绝替换必须留痕:否则"重跑成功"与"算出但拒绝覆盖旧档"在日志里长得一模一样
-    // (2026-09-15 复盘重跑就踩过这个坑:步骤报 ✅,磁盘档其实一字未改)。
-    if (!mayReplaceDatedArchive(result, previous, todayShanghai(), 'review')) {
-      console.warn(
-        `[DailyReview] 拒绝替换 review-${result.asof}.json(未通过质量/不回退守卫):` +
-          `overnight ${previous?.overnight.length ?? 'n/a'}→${result.overnight.length}` +
-          ` news ${previous?.news.length ?? 'n/a'}→${result.news.length}` +
-          ` dragonTiger ${previous?.dragonTiger.length ?? 'n/a'}→${result.dragonTiger.length}` +
-          ` marketDataAsOf=${result.marketDataAsOf ?? 'null'}` +
-          ` narrative=${result.narrative ? '有' : '无'}`,
-      )
-      return
+  // Recheck after the asynchronous narrative: a late job must not slip past the deadline.
+  const result = classifyCapture({ ...data, narrative, generatedAt: new Date().toISOString() }, 'review')
+  if (result.archiveStage === 'settled') {
+    try {
+      if (!writeMarketArchive(SCREENER_DIR, 'review', result)) {
+        console.warn('[DailyReview] 拒绝覆盖更新或更完整的归档:', asof)
+      }
+    } catch (err) {
+      console.warn('[DailyReview] 存档失败(非致命):', err)
     }
-    mkdirSync(SCREENER_DIR, { recursive: true })
-    writeFileSync(join(SCREENER_DIR, `review-${result.asof}.json`), JSON.stringify(result, null, 2))
-  } catch (err) {
-    console.warn('[DailyReview] 存档失败(非致命):', err)
   }
+  return result
 }
 
 export function isReviewResult(v: unknown): v is DailyReviewData {
@@ -308,39 +309,21 @@ export function isReviewResult(v: unknown): v is DailyReviewData {
   return typeof r.asof === 'string' && Array.isArray(r.overnight) && Array.isArray(r.calendar)
 }
 
-/** 读指定日期的存档(叙事复用用,精确当日;损坏/缺失 → null)。 */
-function loadReviewDisk(date: string): DailyReviewData | null {
-  try {
-    const raw = JSON.parse(readFileSync(join(SCREENER_DIR, `review-${date}.json`), 'utf8'))
-    return isReviewResult(raw) ? raw : null
-  } catch {
-    return null
-  }
+function isRenderableReview(value: unknown): value is DailyReviewData {
+  return isReviewResult(value) && [value.news, value.asia, value.dragonTiger].every(Array.isArray)
 }
 
-/** 读最新 review-YYYY-MM-DD.json(冷启动种子 + 抓取失败兜底)。 */
 function loadLatestReviewDisk(): DailyReviewData | null {
-  let files: string[]
-  try {
-    files = readdirSync(SCREENER_DIR)
-  } catch {
-    return null
-  }
-  let latest = ''
-  for (const f of files) {
-    const m = REVIEW_RE.exec(f)
-    if (m && m[1] > latest) latest = m[1]
-  }
-  if (!latest) return null
-  const raw = loadReviewDisk(latest)
+  const raw = latestMarketArchive(SCREENER_DIR, 'review', isRenderableReview)
   return raw ? { ...raw, fromCache: true } : null
 }
 
-const reviewCache = createCache<DailyReviewData>({
+const reviewCache = createMarketCache<DailyReviewData>({
   name: 'DailyReview',
   ttl: sessionTtl(120_000, CLOSED_TTL),
   fetcher: computeDailyReview,
   fallback: loadLatestReviewDisk,
+  acceptSeed: acceptMarketSeed,
 })
 
 // 叙事惰性补生成的限流:LLM 持续失败(如 key 失效)时最多每 30 分钟重试一次,
@@ -348,16 +331,11 @@ const reviewCache = createCache<DailyReviewData>({
 const NARRATIVE_RETRY_MS = 30 * 60_000
 let lastNarrativeAttempt = 0
 
-/**
- * 取综述,并惰性补生成叙事。必要性:sessionTtl 在【读取时】求值——盘中 14:30 算出的
- * narrative=null 缓存值,时钟一过 15:00 其 TTL 立即从 120s 变成 12h,盘后所有 GET 都会
- * 命中这个"被追认新鲜"的无叙事值,永远等不到 15:10 门控里的生成(冷启动磁盘种子同理)。
- * 所以在读取层补一刀:盘后窗口读到 null 叙事且 LLM 可用,就清缓存强制重算一次
- * (重算走 compute 的 15:10 门控,底层 8 源各自有缓存,成本≈一次 LLM 调用)。
- */
+// 交易阶段切换由 createMarketCache 负责，LLM 只补已验收的当日复盘。
 export async function fetchDailyReview(): Promise<DailyReviewData> {
   const result = await reviewCache.get()
-  if (result.narrative !== null || !isLLMConfigured()) return result
+  if (result.archiveStage !== 'settled' || result.asof !== todayShanghai() || !inSettlementWindow() ||
+      result.narrative !== null || !isLLMConfigured()) return result
   const { day, minutes } = shanghaiClock()
   if (!shouldGenerateNarrative(day, minutes)) return result
   if (Date.now() - lastNarrativeAttempt < NARRATIVE_RETRY_MS) return result

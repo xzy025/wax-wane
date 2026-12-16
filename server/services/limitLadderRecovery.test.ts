@@ -49,6 +49,7 @@ import { fetchKplRealtimeLadder } from './kaipanlaLadder'
 import { setTradingCalendarForTests } from './tradingCalendar'
 import {
   analyzeTechnical, canRecoverLadderArchive, classifyMarketCycle, fetchLimitLadderNextDay, fetchLimitLadderAnalysis,
+  scoreLadderFundFlow,
   LIMIT_LADDER_RULE_VERSION, rankAndClassifyStocks, refreshLimitLadderAnalysis, importLimitLadder,
   type LimitLadderAnalysis, type NormalizedStock,
 } from './limitLadder'
@@ -157,6 +158,19 @@ describe('next-day replay uses pinned, adjacent evidence only', () => {
 })
 
 describe('frozen ladder LHB recovery', () => {
+  it.each<LhbDay>([
+    { ...lhb, quality: 'exchange' },
+    { ...lhb, quality: 'legacy' },
+    { ...lhb, incomplete: ['hot'] },
+  ])('does not upgrade or score a day with incomplete seats: %j', async (row) => {
+    fixture()
+    vi.mocked(buildLhbIndex).mockResolvedValueOnce(new Map([[asof, new Map([['600001', row], ['600002', lhb]])]]))
+    expect(scoreLadderFundFlow(row)).toMatchObject({ available: false, score: null, source: 'unavailable' })
+    const result = await refreshLimitLadderAnalysis(asof)
+    expect(result).toMatchObject({ revision: 1, quality: { fundFlowComplete: false } })
+    expect(memory.files.size).toBe(2)
+  })
+
   it('adds actual date-specific LHB and a revision without fetching or changing current market inputs', async () => {
     const { analysis, evidence } = fixture()
     const original = memory.files.get(`${prefix}analysis-${LIMIT_LADDER_RULE_VERSION}.json`)
@@ -172,7 +186,7 @@ describe('frozen ladder LHB recovery', () => {
     expect(result.formalSignalEligible).toBe(false)
     expect(result.strategyStatus).toBe('research')
     expect(result.warnings).not.toContain(missingFlowWarning)
-    expect(buildLhbIndex).toHaveBeenCalledWith([asof], { institutional: true, concurrency: 1 })
+    expect(buildLhbIndex).toHaveBeenCalledWith([asof], { asOf: new Date(premarket).toISOString() })
     for (const fetcher of [fetchAShareData, fetchStockKline, fetchHotList, fetchKplRealtimeLadder]) expect(fetcher).not.toHaveBeenCalled()
     expect(memory.files.get(`${prefix}analysis-${LIMIT_LADDER_RULE_VERSION}.json`)).toBe(original)
     const saved = JSON.parse(memory.files.get(`${prefix}evidence-${LIMIT_LADDER_RULE_VERSION}-r2.json`)!)
@@ -210,7 +224,7 @@ describe('frozen ladder LHB recovery', () => {
     expect(saved).toMatchObject({ providerAt, qualityRank: 2100, revision: 2, archiveStage: 'enriched', formalSignalEligible: true })
     expect(saved.klines).toEqual(evidence.klines)
     expect(saved.fundFlow['600001']).toEqual(lhb)
-    expect(buildLhbIndex).toHaveBeenCalledWith([asof], { institutional: true, concurrency: 1 })
+    expect(buildLhbIndex).toHaveBeenCalledWith([asof], { asOf: new Date(premarket).toISOString() })
   })
 
   it('does not create duplicate or weaker revisions on repeated refreshes', async () => {

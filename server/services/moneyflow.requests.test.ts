@@ -207,6 +207,19 @@ it('reuses the three uncached provider reports for scheduling, display and a for
   expect(count('DETAILSNEW')).toBe(2)
 })
 
+it('does not timestamp fresh reports with the backfill clock or publish replay evidence', async ({ onTestFinished }) => {
+  mockToday()
+  vi.setSystemTime(new Date(dates[0] + 'T15:30:00+08:00'))
+  vi.stubEnv('WAX_BACKFILL_TARGET', dates[0])
+  onTestFinished(() => { vi.unstubAllEnvs() })
+  const [board, index] = await Promise.all([fetchDragonTiger(dates[0]), buildLhbIndex([dates[0]])])
+  expect(board).toMatchObject({ status: 'provisional', quality: 'partial' })
+  expect(board.observedAt).toBeUndefined()
+  expect(index.size).toBe(0)
+  expect(mocks.save).not.toHaveBeenCalled()
+  expect(mocks.write).not.toHaveBeenCalled()
+})
+
 it('coalesces concurrent board and factor reads using the same explicit date', async () => {
   mockToday()
   const [board, factor] = await Promise.all([fetchDragonTiger(dates[0]), fetchLhbFactorDay(dates[0])])
@@ -285,7 +298,11 @@ it('surfaces a failed archive write without losing the board or writing a mislea
   mockToday()
   mocks.save.mockImplementation(() => { throw new Error('disk full') })
   const board = await fetchDragonTiger()
-  expect(board.archiveError).toBe(true)
+  expect(board).toMatchObject({ archiveError: true, quality: 'partial', status: 'provisional' })
   expect(board.buy).toHaveLength(1)
+  const requests = mocks.em.mock.calls.length
+  expect((await fetchLhbFactorDay(dates[0])).complete).toBe(false)
+  expect((await buildLhbIndex([dates[0]])).size).toBe(0)
+  expect(mocks.em).toHaveBeenCalledTimes(requests)
   expect(mocks.write).not.toHaveBeenCalled()
 })

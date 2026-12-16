@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { evaluateFormalScreenerSnapshot, type FormalScreenerSnapshot } from '../market-data/snapshotPolicy'
+import { latestLadderIdentity, matchesLadderIdentity, validSettlementArchive, type ArchiveKind } from './settlementQuality'
 import { isScreenerResult, normalizeConfirmedScreenerArchive } from './screenerArchive'
 import type { ResearchRun } from '../../shared/researchContract'
 
@@ -38,11 +39,12 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : null
 }
 
-function checkAsof(file: string, target: string): DailyFileCheck {
+function checkArchive(file: string, target: string, kind: ArchiveKind): DailyFileCheck {
   if (!existsSync(file)) return { file, ok: false, reasons: ['文件不存在'] }
   const value = asObject(readJson(file))
   if (!value) return { file, ok: false, reasons: ['JSON 缺失或损坏'] }
   const reasons = value.asof === target ? [] : [`asof=${String(value.asof ?? '缺失')} 与目标日 ${target} 不一致`]
+  if (!validSettlementArchive(value, target, kind)) reasons.push('缺少可核实的盘后归档证据')
   return { file, ok: reasons.length === 0, reasons }
 }
 
@@ -64,23 +66,15 @@ function screenerCheck(file: string, target: string): ScreenerOutputCheck {
 function ladderCheck(root: string, target: string): DailyOutputValidation['ladder'] {
   const folder = join(root, 'docs', 'ladder', target.slice(0, 4), target.slice(5, 7), target.slice(8, 10))
   if (!existsSync(folder)) return { file: folder, ok: false, reasons: ['目标日连板归档目录不存在'] }
-  const names = readdirSync(folder)
-    .filter((name) => /^analysis-limit-ladder-v\d+(?:-r\d+)?\.json$/i.test(name))
-    .sort()
-    .reverse()
-  for (const name of names) {
-    const file = join(folder, name)
-    const value = asObject(readJson(file))
-    if (!value || value.asof !== target) continue
-    const archiveStage = typeof value.archiveStage === 'string' ? value.archiveStage : undefined
-    const formalSignalEligible = typeof value.formalSignalEligible === 'boolean' ? value.formalSignalEligible : undefined
-    const reasons: string[] = []
-    if (value.archived !== true) reasons.push('归档未标记 archived=true')
-    if (archiveStage !== 'core-settled' && archiveStage !== 'enriched') reasons.push(`归档阶段无效：${archiveStage ?? '缺失'}`)
-    if (archiveStage === 'core-settled' && formalSignalEligible !== false) reasons.push('core-settled 未明确标记 formalSignalEligible=false')
-    return { file, ok: reasons.length === 0, reasons, archiveStage, formalSignalEligible }
-  }
-  return { file: folder, ok: false, reasons: ['没有找到目标日连板分析归档'] }
+  const identity = latestLadderIdentity(readdirSync(folder))
+  if (!identity) return { file: folder, ok: false, reasons: ['目标日连板归档缺失或版本冲突'] }
+  const file = join(folder, identity.name)
+  const value = asObject(readJson(file))
+  if (!value || !matchesLadderIdentity(value, identity)) return { file, ok: false, reasons: ['最新连板修订损坏或版本不一致'] }
+  const archiveStage = typeof value.archiveStage === 'string' ? value.archiveStage : undefined
+  const formalSignalEligible = typeof value.formalSignalEligible === 'boolean' ? value.formalSignalEligible : undefined
+  const ok = validSettlementArchive(value, target, 'ladder')
+  return { file, ok, reasons: ok ? [] : ['连板收盘证据不合格'], archiveStage, formalSignalEligible }
 }
 
 function auxiliaryCheck(file: string, target: string): DailyFileCheck {
@@ -124,10 +118,10 @@ function huishouCheck(root: string, target: string): DailyOutputValidation['huis
 export function validateDailyOutputs(root: string, target: string, options: { requireHuishou?: boolean; requireAuxiliary?: boolean } = {}): DailyOutputValidation {
   const screener = screenerCheck(join(root, 'docs', 'screener', `${target}.json`), target)
   const files = [
-    checkAsof(join(root, 'docs', 'screener', `structure-${target}.json`), target),
-    checkAsof(join(root, 'docs', 'screener', `tempo-${target}.json`), target),
-    checkAsof(join(root, 'docs', 'screener', `review-${target}.json`), target),
-    checkAsof(join(root, 'docs', 'screener', `forward-${target}.json`), target),
+    checkArchive(join(root, 'docs', 'screener', `structure-${target}.json`), target, 'structure'),
+    checkArchive(join(root, 'docs', 'screener', `tempo-${target}.json`), target, 'tempo'),
+    checkArchive(join(root, 'docs', 'screener', `review-${target}.json`), target, 'review'),
+    checkArchive(join(root, 'docs', 'screener', `forward-${target}.json`), target, 'forward'),
   ]
   const auxiliary = auxiliaryCheck(join(root, 'docs', 'screener', `auxiliary-${target}.json`), target)
   const ladder = ladderCheck(root, target)

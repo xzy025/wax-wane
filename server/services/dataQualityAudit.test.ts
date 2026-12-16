@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { installCaptureFixture } from '../fixtures/marketCapture'
 import { auditLadderArchive, auditScreenerArchive } from './dataQualityAudit'
 
 const quality = {
@@ -28,6 +29,7 @@ const screener = (overrides: Record<string, unknown> = {}) => ({
 
 const ladder = (overrides: Record<string, unknown> = {}) => ({
   asof: '2026-09-10',
+  generatedAt: '2026-09-10T07:11:00.000Z',
   archiveStage: 'enriched',
   formalSignalEligible: true,
   quality: {
@@ -49,6 +51,15 @@ const ladder = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe('data quality audit', () => {
+  installCaptureFixture('2026-09-10')
+
+  it.each([undefined, '2026-09-10T06:59:59.000Z', '2026-09-10T07:20:01.000Z'])(
+    'blocks a ladder without a verifiable generation time (%s)', (generatedAt) => {
+      const result = auditLadderArchive(ladder({ generatedAt }), 'analysis-limit-ladder-v6.json', '2026-09-10')
+      expect(result).toMatchObject({ id: 'ladder-core-archive', status: 'block' })
+    },
+  )
+
   it('blocks a screener archive with a stale or mismatched market date', () => {
     const result = auditScreenerArchive(screener({ marketDataAsOf: '2026-09-09' }), '2026-09-10.json', '2026-09-10')
     expect(result.status).toBe('block')

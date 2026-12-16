@@ -554,9 +554,12 @@ function rememberDay(key: string, day: MainReport) {
 
 function archivedDay(date: string): MainReport | null {
   const saved = date < shanghaiDateStr() ? loadLhbCapture(date) : null
-  if (!saved || saved.tradeDate !== date) return null
+  return saved?.tradeDate === date ? reportFromCapture(saved) : null
+}
+
+function reportFromCapture(saved: LhbCapture): MainReport {
   return {
-    tradeDate: date, rows: saved.main, source: 'eastmoney', buySeatRows: saved.buy, sellSeatRows: saved.sell,
+    tradeDate: saved.tradeDate, rows: saved.main, source: 'eastmoney', buySeatRows: saved.buy, sellSeatRows: saved.sell,
     sseRaw: '', mainVerified: true, observedAt: saved.observedAt, fromArchive: true,
   }
 }
@@ -639,7 +642,9 @@ const completeDay = singleFlight((main: MainReport) => main.tradeDate + ':' + ma
   const date = main.tradeDate
   const [buy, sell] = await Promise.all([fetchSeatRows(date, 'BUY'), fetchSeatRows(date, 'SELL')])
   const day: MainReport = { ...main, buySeatRows: buy.rows, sellSeatRows: sell.rows }
-  if (!main.mainVerified || !buy.verified || !sell.verified ||
+  // backfillDay may replace Date with the target day's 15:30 wall clock.
+  // Such a fetch may be displayed, but cannot establish a historical observation.
+  if (process.env.WAX_BACKFILL_TARGET || !main.mainVerified || !buy.verified || !sell.verified ||
       !coversMain(main.rows, buy.rows) || !coversMain(main.rows, sell.rows)) return day
   day.observedAt = new Date().toISOString()
   const capture: LhbCapture = {
@@ -815,18 +820,28 @@ export interface SeatNet {
   lhasaNet: number
 }
 
-export async function fetchLhbFactorDay(date: string) {
-  const today = shanghaiDateStr()
-  // 缺失旧包不触发批量联网，更不能将回填时间伪装为历史发布时间。
-  const day = date === today ? await fetchFullDay(date) : archivedDay(date)
-  if (!day) throw new Error('No verified LHB capture for ' + date)
-  const complete = day.source === 'eastmoney' && day.tradeDate === date && !!day.observedAt
+/** Pure projection shared by online display/scoring and immutable, offline replay.
+ * Recheck code × disclosure cycle for both sides before deriving a single zero. */
+function factorDay(day: MainReport, date: string) {
+  const complete = day.source === 'eastmoney' && day.tradeDate === date && !!day.observedAt && !day.archiveError &&
+    coversMain(day.rows, day.buySeatRows) && coversMain(day.rows, day.sellSeatRows)
   return {
     ...billboardDay(day),
     seats: complete || day.source === 'exchange' ? seatNetFromDay(day) : new Map<string, SeatNet>(),
     complete,
     observedAt: day.observedAt,
   }
+}
+
+export function lhbFactorDayFromCapture(capture: LhbCapture) {
+  return factorDay(reportFromCapture(capture), capture.tradeDate)
+}
+
+export async function fetchLhbFactorDay(date: string) {
+  // 缺失旧包不触发批量联网，更不能将回填时间伪装为历史发布时间。
+  const day = date === shanghaiDateStr() ? await fetchFullDay(date) : archivedDay(date)
+  if (!day) throw new Error('No verified LHB capture for ' + date)
+  return factorDay(day, date)
 }
 
 export async function fetchSeatNetByDate(date: string): Promise<Map<string, SeatNet>> {
@@ -1002,9 +1017,9 @@ async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
 
   const result = assemble(tradeDate, [tradeDate], 1, stocks, stocks)
   if (main.archiveError) result.archiveError = true
-  result.quality = main.observedAt ? 'verified' : 'partial'
+  result.quality = main.observedAt && !main.archiveError ? 'verified' : 'partial'
   if (main.observedAt) result.observedAt = result.lastUpdated = main.observedAt
-  else result.status = 'provisional'
+  if (result.quality === 'partial') result.status = 'provisional'
   if (main.fromArchive) {
     result.fromSnapshot = true
     return result
@@ -1055,7 +1070,8 @@ async function buildWindow(date: string | undefined, window: number): Promise<Dr
   }))
   const result = assemble(dates[0], dates, window as 3 | 5, stocks, aggregated)
   if (perDay.some((day) => day.archiveError)) result.archiveError = true
-  result.quality = perDay.length === window && (!latest || latest.tradeDate === dates[0]) && perDay.every((day) => day.observedAt) ? 'verified' : 'partial'
+  result.quality = !result.archiveError && perDay.length === window && (!latest || latest.tradeDate === dates[0]) &&
+    perDay.every((day) => day.observedAt) ? 'verified' : 'partial'
   if (result.quality === 'partial') result.status = 'provisional'
   if (perDay.every((day) => day.fromArchive)) result.fromSnapshot = true
   if (perDay.some((day) => day.source === 'exchange')) {

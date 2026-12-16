@@ -13,6 +13,7 @@ import { clearOrgSurveyBoardCache } from '../services/orgSurveyBoard'
 import { clearRotationCache } from '../services/rotation'
 import { clearRotationTempoCache } from '../services/rotationTempo'
 import { fetchDragonTiger, fetchTradingDates, refreshMoneyFlowBoard } from '../services/moneyflow'
+import { InvalidLhbReplayRequest, replayLhbWindow } from '../services/lhbReplay'
 import { clearNewsFlashCache } from '../services/newsFlash'
 import { clearResearchCache } from '../services/research'
 import { resetFeishuCooldown } from '../services/feishuSync'
@@ -166,6 +167,10 @@ router.get('/api/hotlist', async (_req, res) => {
 // 龙虎榜：净买入/卖出个股 + 主要营业部 + 概念标签。
 //   ?date=YYYY-MM-DD 可选（缺省=最近交易日）；?window=1|3|5（当日/3日/5日，缺省 1）。
 router.get('/api/moneyflow', async (req, res) => {
+  if ('asOf' in req.query) {
+    res.status(400).json({ error: '历史时点回放请使用 /api/moneyflow/replay' })
+    return
+  }
   const date = (req.query.date as string | undefined)?.trim() || undefined
   if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     res.status(400).json({ error: 'date must be YYYY-MM-DD' })
@@ -178,6 +183,23 @@ router.get('/api/moneyflow', async (req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
     res.status(500).json({ error: message })
+  }
+})
+
+// Explicit research endpoint. No live acquisition or fallback on incomplete data.
+router.get('/api/moneyflow/replay', (req, res) => {
+  const { date, code, asOf, window = '1' } = req.query
+  if (Object.keys(req.query).some((key) => !['date', 'code', 'asOf', 'window'].includes(key)) ||
+      typeof date !== 'string' || typeof code !== 'string' || typeof asOf !== 'string' ||
+      (window !== '1' && window !== '3' && window !== '5')) {
+    res.status(400).json({ error: '仅支持 date、code、asOf 和 window=1|3|5' })
+    return
+  }
+  try {
+    res.json(replayLhbWindow({ date, code, asOf, window: Number(window) as 1 | 3 | 5 }))
+  } catch (err) {
+    if (err instanceof InvalidLhbReplayRequest) res.status(400).json({ error: err.message })
+    else res.status(503).json({ error: '本地回放证据或交易日历不可用' })
   }
 })
 

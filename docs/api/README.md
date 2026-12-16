@@ -12,7 +12,7 @@
 
 > 交互式浏览:把 `openapi.yaml` 贴到 <https://editor.swagger.io>,或导入 Postman / Insomnia / Redoc。
 
-共 **52** 个端点,分 6 组。
+共 **53** 个端点,分 6 组。
 
 ## Agent
 | 方法 | 路径 | 用途 |
@@ -30,8 +30,17 @@
 | GET | `/api/us` | 美股指数 |
 | GET | `/api/us/quote?codes=` | 美股个股报价(批量) |
 | GET | `/api/hotlist` | 热门股榜单(东财/同花顺/淘股吧/龙虎榜) |
+| GET | `/api/moneyflow/replay?date=&code=&asOf=&window=` | 离线回放某股的龙虎榜因子，仅研究 |
 | GET | `/api/highs` | 创新高 / 52 周高分析 |
 | GET | `/api/sentiment` | 市场情绪温度计(开盘啦) |
+
+### 龙虎榜时点回放
+`GET /api/moneyflow/replay?date=2026-03-10&code=600000&asOf=2026-03-10T17%3A00%3A00%2B08%3A00&window=3`
+
+- `date` 为窗口末交易日，`asOf` 不得晚于当前时刻，必须带时区（URL 中 `+` 写成 `%2B`）。`window` 可选 1、3、5，默认 1。按本地有明确覆盖的交易日历逐日确认，不能用工作日猜测，也不会用更早的有榜日补缺。
+- 回放仅读取 `capture-v3` 中截止时点已观察到的有效版本：16:50 入库、18:30 更正时，17:00 只能看到前者。该时间是本地观察时间，不是发布时间，`providerAt` 留空。展示接口 `/api/moneyflow` 不是回测入口。
+- `available` 表示窗口完整且目标股有单日披露；`verified-empty` 表示已验证所有日期但目标股没有单日披露（不叠加多日累计披露）。两者均返回 `factor`。缺日、最新可见修订损坏或同毫秒冲突、席位不全或日历不可证时为 `unavailable`，`factor: null`，详见 `coverage.missingDates/missingReasons`。均返回 HTTP 200，非法请求返回 400。
+- `manifest` 记录交易日、日历来源、窗口哈希及每个有效修订的来源、观察时间、载荷哈希与版本 ID。`replayHash` 是去掉该字段后整个 JSON 响应的稳定 SHA-256。完整窗口只证明该因子可按观察时点复算，不是正式交易信号或收益证明。
 
 ## Analysis
 | 方法 | 路径 | 用途 |

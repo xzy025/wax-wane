@@ -36,9 +36,17 @@ const SCHEMA = 'lhb-capture-v3'
 const SOURCE = 'eastmoney'
 const REVISION = /^(\d{13})-([a-f\d]{64})\.json$/
 
-function isTradeDate(value: string): boolean {
+export function isLhbTradeDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
     new Date(value).toISOString().slice(0, 10) === value
+}
+
+/** Require an explicit time zone; Date.parse alone silently normalises Feb 30,
+ * 24:00 and interprets zone-less inputs in the host's local time. */
+export function parseLhbInstant(value: unknown): number {
+  if (typeof value !== 'string' || !/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)
+      || !isLhbTradeDate(value.slice(0, 10)) || value.endsWith('-00:00')) return NaN
+  return Date.parse(value)
 }
 
 const isRow = (row: unknown): row is Record<string, unknown> =>
@@ -49,8 +57,8 @@ const identity = (row: Record<string, unknown>): boolean =>
   row.name.trim() !== '' && typeof row.reason === 'string'
 
 function canonicalCapture(capture: LhbCapture, expectedDate: string): LhbCapture | null {
-  if (!isRow(capture) || !isTradeDate(expectedDate) || capture.tradeDate !== expectedDate ||
-      typeof capture.observedAt !== 'string' || !Number.isFinite(Date.parse(capture.observedAt)) ||
+  if (!isRow(capture) || !isLhbTradeDate(expectedDate) || capture.tradeDate !== expectedDate ||
+      typeof capture.observedAt !== 'string' || !Number.isFinite(parseLhbInstant(capture.observedAt)) ||
       !Array.isArray(capture.main) || !capture.main.length ||
       !Array.isArray(capture.buy) || !capture.buy.length ||
       !Array.isArray(capture.sell) || !capture.sell.length) return null
@@ -78,10 +86,19 @@ function revisionId(capture: LhbCapture, hash: string): string {
   return String(Date.parse(capture.observedAt)).padStart(13, '0') + '-' + hash + '.json'
 }
 
+/** Identity of a revision already verified by the store (not a provider timestamp). */
+export function lhbCaptureIdentity(capture: LhbCapture) {
+  const hash = payloadHash(capture)
+  return {
+    schema: SCHEMA, source: SOURCE, observedAt: capture.observedAt, providerAt: null,
+    payloadHash: hash, revision: revisionId(capture, hash).slice(0, -5),
+  }
+}
+
 export function createLhbCaptureStore(root: string) {
   function load(tradeDate: string, asOf?: string): LhbCapture | null {
-    const cutoff = asOf === undefined ? Infinity : Date.parse(asOf)
-    if (!isTradeDate(tradeDate) || Number.isNaN(cutoff)) return null
+    const cutoff = asOf === undefined ? Infinity : parseLhbInstant(asOf)
+    if (!isLhbTradeDate(tradeDate) || Number.isNaN(cutoff)) return null
     const dir = join(root, tradeDate)
     let files: string[]
     try {
@@ -89,18 +106,26 @@ export function createLhbCaptureStore(root: string) {
     } catch {
       return null
     }
-    for (const file of files) {
-      if (Number(file.slice(0, 13)) > cutoff) continue
+    for (const [i, file] of files.entries()) {
+      const epoch = file.slice(0, 13)
+      if (Number(epoch) > cutoff) continue
+      // A hash tie-break is not a clock: different reports observed in the
+      // same millisecond have no provable ordering for a historical decision.
+      if (asOf !== undefined && files[i + 1]?.startsWith(epoch + '-')) return null
       try {
         const raw = JSON.parse(readFileSync(join(dir, file), 'utf8'))
-        if (raw?.schema !== SCHEMA || raw.source !== SOURCE) continue
-        const capture = canonicalCapture(raw.capture, tradeDate)
-        if (!capture) continue
-        const hash = payloadHash(capture)
-        if (raw.payloadHash === hash && file === revisionId(capture, hash)) return capture
+        const capture = raw?.schema === SCHEMA && raw.source === SOURCE
+          ? canonicalCapture(raw.capture, tradeDate) : null
+        if (capture) {
+          const hash = payloadHash(capture)
+          if (raw.payloadHash === hash && file === revisionId(capture, hash)) return capture
+        }
       } catch {
-        // Corrupt or interrupted writes do not eclipse the prior good revision.
+        // Handled below, including unreadable or malformed revision files.
       }
+      // Only the display path may fall back. A damaged in-scope correction
+      // makes the state at the cutoff unknown; .tmp files were filtered above.
+      if (asOf !== undefined) return null
     }
     return null
   }

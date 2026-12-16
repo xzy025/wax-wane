@@ -5,12 +5,13 @@
 // C2 探针实测重构路径 4/5 日与游资表一致) ② 开盘啦精选题材(kplThemes,探针 PASS 后接入,
 // 题材无历史K线,恒走成分重构)。个股K线有腾讯兜底 → 重构路径天然抗 push2his 断供。
 // 定位:监控/复盘功能,非战法不进回测(trendwatch 先例)。
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from 'fs'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-import { createCache, sessionTtl, isArchiveWindow } from '../lib/cache'
+import { readdirSync, unlinkSync } from 'fs'
+import { join } from 'path'
+import { createMarketCache, sessionTtl } from '../lib/cache'
 import { todayShanghai } from '../lib/time'
-import { mayReplaceDatedArchive } from './archiveReplacement'
+import { captureMetadata, marketCaptureKey, type MarketCapture } from './settlementClock'
+import { classifyCapture } from './settlementQuality'
+import { MARKET_ARCHIVE_ROOT as SCREENER_DIR, acceptMarketSeed, latestMarketArchive, readMarketArchive, writeMarketArchive } from './marketArchiveStore'
 import { fetchStockKline } from './ashare'
 import {
   ROTATION,
@@ -34,8 +35,6 @@ import {
 import { fetchBoardInflow } from './fundFlow'
 import { fetchKplThemes, isKplThemesEnabled } from './kplThemes'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const SCREENER_DIR = join(__dirname, '..', '..', 'docs', 'screener')
 const TEMPO_RE = /^tempo-(\d{4}-\d{2}-\d{2})\.json$/
 const CLOSED_TTL = 30 * 60_000 // 盘后 TTL 同 rotation
 
@@ -73,7 +72,8 @@ export interface TempoRow {
   notes: TempoNote[] // 当日富注记
 }
 
-export interface RotationTempoResult {
+export interface RotationTempoResult extends MarketCapture {
+  generatedAt?: string
   asof: string
   dates: string[] // 5 列表头 = 基准指数末 5 个交易日(权威列集)
   benchmark: { name: string; cells: { date: string; chg: number }[] }
@@ -85,12 +85,13 @@ export interface RotationTempoResult {
 const r2 = (n: number) => Math.round(n * 100) / 100
 
 // ── 个股逐日涨跌缓存(EM 重构 + kpl 题材共享;跨板块成分高度重叠,dedup 后取数大幅缩水)──
-const stockChgCache = new Map<string, { byDate: Map<string, number>; expires: number }>()
+const stockChgCache = new Map<string, { phase: string; byDate: Map<string, number>; expires: number }>()
 const STOCK_CHG_TTL = 24 * 3600_000
 
 async function getStockChg(code: string): Promise<Map<string, number>> {
+  const phase = marketCaptureKey()
   const hit = stockChgCache.get(code)
-  if (hit && hit.expires > Date.now()) return hit.byDate
+  if (hit?.phase === phase && hit.expires > Date.now()) return hit.byDate
   const byDate = new Map<string, number>()
   try {
     const { klines } = await fetchStockKline(code, 101, TEMPO_SVC.RECON_KLINE)
@@ -98,7 +99,7 @@ async function getStockChg(code: string): Promise<Map<string, number>> {
   } catch {
     /* 单股失败容忍,返回空(不缓存,同 barsCache 纪律) */
   }
-  if (byDate.size > 0) stockChgCache.set(code, { byDate, expires: Date.now() + STOCK_CHG_TTL })
+  if (byDate.size > 0 && phase === marketCaptureKey()) stockChgCache.set(code, { phase, byDate, expires: Date.now() + STOCK_CHG_TTL })
   return byDate
 }
 
@@ -138,13 +139,14 @@ function buildRow(
 }
 
 // ── 富注记(当日;每板块独立 5min 缓存,失败→[] 绝不拖垮主结果)──────────────
-const notesCache = new Map<string, { notes: TempoNote[]; expires: number }>()
+const notesCache = new Map<string, { phase: string; notes: TempoNote[]; expires: number }>()
 const NOTES_TTL = 5 * 60_000
 
 /** EM 板块当日富注记:个别强/分化(成分快照)+资金回流(f62,由调用方传入)。 */
 async function boardNotes(row: TempoRow, asof: string, inflow: number | undefined): Promise<TempoNote[]> {
+  const phase = marketCaptureKey()
   const hit = notesCache.get(row.code)
-  if (hit && hit.expires > Date.now()) return hit.notes
+  if (hit?.phase === phase && hit.expires > Date.now()) return hit.notes
   const notes: TempoNote[] = []
   try {
     const today = row.cells[row.cells.length - 1]
@@ -170,7 +172,7 @@ async function boardNotes(row: TempoRow, asof: string, inflow: number | undefine
   } catch {
     /* 注记失败静默,格子照常 */
   }
-  notesCache.set(row.code, { notes, expires: Date.now() + NOTES_TTL })
+  if (phase === marketCaptureKey()) notesCache.set(row.code, { phase, notes, expires: Date.now() + NOTES_TTL })
   return notes
 }
 
@@ -193,6 +195,7 @@ async function enrichNotes(rows: TempoRow[], asof: string, extraCodes: string[] 
 // ── 主装配 ────────────────────────────────────────────────────────────
 async function computeTempoFresh(): Promise<RotationTempoResult> {
   // 基准指数挂(有 Sina 兜底,极少)→ throw → serve-stale/磁盘归档。
+  const startedAt = Date.now()
   const idxBars = await getBoardBars(TEMPO_SVC.BENCHMARK_SECID)
   const idxChgs = dailyChanges(idxBars)
   if (idxChgs.length < TEMPO.WINDOW) throw new Error('[Tempo] 基准指数日线不足')
@@ -288,29 +291,22 @@ async function computeTempoFresh(): Promise<RotationTempoResult> {
     // date.  During a Monday refresh the newest bar may still be Friday; using
     // today here would mislabel stale data as a successful current snapshot.
     asof: dates[dates.length - 1],
+    ...captureMetadata(startedAt, 'daily-bars', new Date().toISOString()),
     dates,
     benchmark,
     rows,
     sources: { em, kpl },
   }
   if (result.asof === todayShanghai()) await enrichNotes(rows, result.asof)
-  // 盘外(周末/工作日盘前)数据实为上一交易日,asof=today 归档会错标日期,跳过(内存缓存照常)。
-  if (isArchiveWindow() && result.asof === todayShanghai()) writeTempoDisk(result)
-  return result
-}
-
-// ── 磁盘归档四件套(仿 structure-<date>.json)+ 滚动裁剪 ─────────────────
-function writeTempoDisk(result: RotationTempoResult): void {
-  try {
-    let previous: unknown = null
-    try { previous = JSON.parse(readFileSync(tempoArchivePath(result.asof), 'utf8')) } catch { /* missing */ }
-    if (!mayReplaceDatedArchive(result, previous, todayShanghai(), 'tempo')) return
-    mkdirSync(SCREENER_DIR, { recursive: true })
-    writeFileSync(join(SCREENER_DIR, `tempo-${result.asof}.json`), JSON.stringify(result, null, 2))
-    trimTempoArchives()
-  } catch (err) {
-    console.warn('[Tempo] 归档失败(非致命):', err)
+  const snapshot = classifyCapture({ ...result, generatedAt: new Date().toISOString() }, 'tempo')
+  if (snapshot.archiveStage === 'settled') {
+    try {
+      if (writeMarketArchive(SCREENER_DIR, 'tempo', snapshot)) trimTempoArchives()
+    } catch (err) {
+      console.warn('[Tempo] 归档失败(非致命):', err)
+    }
   }
+  return snapshot
 }
 
 /** 只保留最近 ARCHIVE_KEEP 个归档(用户口径:永远只保留最新5天)。 */
@@ -348,14 +344,8 @@ export function tempoArchivePath(asof: string): string {
  */
 export function readRotationTempoArchive(asof: string): RotationTempoResult | null {
   if (!safeTempoDate(asof)) return null
-  try {
-    const raw = JSON.parse(readFileSync(tempoArchivePath(asof), 'utf8'))
-    return isTempoResult(raw) && raw.asof === asof
-      ? { ...raw, fromArchive: true }
-      : null
-  } catch {
-    return null
-  }
+  const raw = readMarketArchive(SCREENER_DIR, 'tempo', asof, isTempoResult)
+  return raw ? { ...raw, fromArchive: true } : null
 }
 
 /** Async adapter for callers that use the other rotation collectors. */
@@ -364,27 +354,12 @@ export async function fetchRotationTempoAt(asof: string): Promise<RotationTempoR
 }
 
 function loadLatestTempoDisk(): RotationTempoResult | null {
-  let files: string[]
-  try {
-    files = readdirSync(SCREENER_DIR)
-  } catch {
-    return null
-  }
-  let latest = ''
-  for (const f of files) {
-    const m = TEMPO_RE.exec(f)
-    if (m && m[1] > latest) latest = m[1]
-  }
-  if (!latest) return null
-  try {
-    const raw = JSON.parse(readFileSync(join(SCREENER_DIR, `tempo-${latest}.json`), 'utf8'))
-    return isTempoResult(raw) ? { ...raw, fromArchive: true } : null
-  } catch {
-    return null
-  }
+  const raw = latestMarketArchive(SCREENER_DIR, 'tempo', isTempoResult)
+  return raw ? { ...raw, fromArchive: true } : null
 }
 
-const tempoCache = createCache<RotationTempoResult>({
+const tempoCache = createMarketCache<RotationTempoResult>({
+  acceptSeed: acceptMarketSeed,
   name: 'RotationTempo',
   ttl: sessionTtl(120_000, CLOSED_TTL),
   fetcher: computeTempoFresh,
