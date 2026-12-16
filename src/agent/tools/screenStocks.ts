@@ -1,6 +1,6 @@
 import type { ToolModule } from '../types'
 import { todayShanghai } from '../../../server/lib/time'
-import { changePctReachesUpperLimit } from '../../../server/market-rules/limitTags'
+import { changePctReachesUpperLimit } from '../../../server/market-rules/limitPercent'
 
 interface StockCandidate {
   code: string

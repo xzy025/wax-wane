@@ -3,8 +3,10 @@
 // same date. A name from another date is ignored.
 
 import { isLimitUpDay } from './limitDay'
-import { priceLimitRules } from './priceLimitRules'
-import { defaultSecurityMaster, type SecurityMasterSnapshot } from './securityMaster'
+import { isAtPriceLimit, priceLimitRules } from './priceLimitRules'
+import type { SecurityMasterSnapshot } from './securityMaster'
+import { securityObservedOnDate } from './limitPercent'
+export { changePctReachesUpperLimit, securityObservedOnDate } from './limitPercent'
 import type { Bar } from '../services/taMath'
 
 export interface RawLimitFacts {
@@ -13,52 +15,6 @@ export interface RawLimitFacts {
   limitDown: boolean
   oneWordLimitUp: boolean
   streak: number
-}
-
-export function securityObservedOnDate(
-  code: string,
-  asOfDate: string,
-  name: string | null | undefined,
-  nameObservedOn: string | null | undefined,
-): Partial<SecurityMasterSnapshot> | null {
-  if (!name || nameObservedOn !== asOfDate) return null
-  if (!/ST|退/i.test(name)) return null
-  return defaultSecurityMaster(code, asOfDate, {
-    riskWarning: true,
-    riskWarningEffectiveFrom: asOfDate,
-    source: 'name-observed-on-as-of-date',
-  })
-}
-
-function resolvedSecurity(
-  code: string,
-  asOfDate: string,
-  security: Partial<SecurityMasterSnapshot> | null | undefined,
-  name?: string | null,
-  nameObservedOn?: string | null,
-): Partial<SecurityMasterSnapshot> | null {
-  if (security) return security
-  return securityObservedOnDate(code, asOfDate, name, nameObservedOn)
-}
-
-export function changePctReachesUpperLimit(input: {
-  code: string
-  asOfDate: string
-  changePct: number
-  name?: string | null
-  nameObservedOn?: string | null
-  security?: Partial<SecurityMasterSnapshot> | null
-}): boolean {
-  const security = resolvedSecurity(input.code, input.asOfDate, input.security, input.name, input.nameObservedOn)
-  const rules = priceLimitRules({
-    code: input.code,
-    asOfDate: input.asOfDate,
-    previousClose: 100,
-    security,
-  })
-  if (rules.upperPrice == null) return false
-  const price = 100 * (1 + input.changePct / 100)
-  return price + 1e-6 >= rules.upperPrice - rules.tickSize / 2
 }
 
 export function gapNearUpperLimit(
@@ -84,8 +40,7 @@ export function isOneWordLimitUpQuote(quote: {
   high: number
   low: number
 }): boolean {
-  if (!(quote.prevClose > 0) || Math.abs(quote.high - quote.low) >= 0.005) return false
-  if (Math.abs(quote.open - quote.high) >= 0.005) return false
+  if (!(quote.prevClose > 0)) return false
   const security = securityObservedOnDate(quote.code, quote.tradeDate, quote.name, quote.tradeDate)
   const rules = priceLimitRules({
     code: quote.code,
@@ -93,8 +48,7 @@ export function isOneWordLimitUpQuote(quote: {
     previousClose: quote.prevClose,
     security,
   })
-  if (rules.upperPrice == null) return false
-  return Math.abs(quote.high - rules.upperPrice) < 0.005 && Math.abs(quote.price - rules.upperPrice) < 0.005
+  return [quote.high, quote.low, quote.open, quote.price].every((price) => isAtPriceLimit(price, rules.upperPrice, rules.tickSize))
 }
 
 function isRawBar(bar: Bar): boolean {
@@ -116,13 +70,8 @@ export function rawLimitFacts(
   const asOf = bar.date.slice(0, 10)
   const limitUp = isLimitUpDay(bar, previous.close, code, security)
   const rules = priceLimitRules({ code, asOfDate: asOf, previousClose: previous.close, security })
-  const limitDown = rules.lowerPrice != null && bar.close <= rules.lowerPrice
-  const oneWordLimitUp =
-    limitUp &&
-    Math.abs(bar.high - bar.low) < 0.005 &&
-    Math.abs(bar.open - bar.high) < 0.005 &&
-    rules.upperPrice != null &&
-    Math.abs(bar.close - rules.upperPrice) < 0.005
+  const limitDown = isAtPriceLimit(bar.close, rules.lowerPrice, rules.tickSize)
+  const oneWordLimitUp = limitUp && [bar.high, bar.low, bar.open].every((price) => isAtPriceLimit(price, rules.upperPrice, rules.tickSize))
   let streak = 0
   if (limitUp) {
     streak = 1

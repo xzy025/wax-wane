@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setOfficialTradingCalendarForTests } from './exchangeCalendar'
 import {
   isTradingDay,
+  nextConfirmedTradingDate,
   isTradingDayAt,
   listTradingDates,
   setTradingCalendarForTests,
@@ -85,6 +86,29 @@ describe('trading calendar boundary', () => {
     expect(isTradingDay('2026-01-05')).toBe(true)
     expect(tradingCalendarSource()).toBe('szse')
     expect(tradingCalendarVersion()).toBe('2026-12-01T00:00:00.000Z')
+  })
+
+  it('does not use fallback weekdays, disputed closures or gaps as proof of adjacency', () => {
+    setOfficialTradingCalendarForTests(null)
+    vi.stubEnv('TRADING_CALENDAR_FILE', '')
+    vi.stubEnv('A_SHARE_TRADING_CALENDAR_FILE', '')
+    expect(nextConfirmedTradingDate('2026-09-03')).toBeNull()
+    const snapshot = {
+      schemaVersion: 'cn-official-trading-calendar-v1' as const,
+      source: 'szse', version: 'fixture', fetchedAt: '2026-09-07T00:00:00.000Z',
+      coverageFrom: '2026-09-04', coverageTo: '2026-09-07',
+      knownDates: ['2026-09-04', '2026-09-05', '2026-09-06', '2026-09-07'],
+      tradingDates: ['2026-09-04', '2026-09-07'], sources: ['szse'], disagreements: [],
+    }
+    setOfficialTradingCalendarForTests(snapshot)
+    expect(nextConfirmedTradingDate('2026-09-04')).toBe('2026-09-07')
+    expect(nextConfirmedTradingDate('2026-09-05')).toBeNull()
+    expect(nextConfirmedTradingDate('2026-09-07')).toBeNull()
+    expect(nextConfirmedTradingDate('2026-13-99')).toBeNull()
+    setOfficialTradingCalendarForTests({ ...snapshot, disagreements: ['2026-09-05'] })
+    expect(nextConfirmedTradingDate('2026-09-04')).toBeNull()
+    setOfficialTradingCalendarForTests({ ...snapshot, knownDates: snapshot.knownDates.filter((d) => d !== '2026-09-06') })
+    expect(nextConfirmedTradingDate('2026-09-04')).toBeNull()
   })
 
   it('uses a versioned, audited calendar file when configured', () => {

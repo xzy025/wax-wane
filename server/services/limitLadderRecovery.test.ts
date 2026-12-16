@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { KlineBar } from './ashare'
 import type { LhbDay } from './lhbHistory'
@@ -116,6 +117,44 @@ beforeEach(() => {
   vi.mocked(buildLhbIndex).mockResolvedValue(new Map([[asof, new Map([['600001', lhb]])]]))
 })
 afterEach(() => { vi.useRealTimers(); setTradingCalendarForTests(null) })
+
+describe('next-day replay uses pinned, adjacent evidence only', () => {
+  it('ignores a later outcome and later analysis when the real next session has no archive', async () => {
+    const { analysis } = fixture()
+    vi.setSystemTime(Date.parse('2026-09-10T14:00:00+08:00'))
+    const version = analysis.ruleVersion
+    const signal = JSON.stringify({
+      ...analysis, archiveStage: 'enriched', formalSignalEligible: true, quality: { ...analysis.quality, degraded: false },
+    })
+    memory.files.set(`${prefix}analysis-${version}.json`, signal)
+    memory.files.set(`2026/09/10/analysis-${version}.json`, JSON.stringify({ ...analysis, asof: '2026-09-10' }))
+    const outcome = {
+      signalDate: asof, ruleVersion: version, tradeDate: '2026-09-10', generatedAt: '2026-09-10T15:31:00+08:00',
+      signalRevision: 1, signalHash: createHash('sha256').update(signal).digest('hex'), rows: [], summary: {},
+    }
+    memory.files.set(`${prefix}outcome-${version}.json`, JSON.stringify(outcome))
+    const replay = await fetchLimitLadderNextDay(asof)
+    expect(replay).toMatchObject({ tradeDate: '2026-09-09', outcome: null })
+    expect(replay.warnings.join(' ')).toContain('结果档缺失')
+    expect(fetchAShareData).not.toHaveBeenCalled()
+    expect(fetchStockKline).not.toHaveBeenCalled()
+
+    // The correct T+1 outcome pins revision one even after an ineligible later revision.
+    memory.files.set(`${prefix}analysis-${version}-r2.json`, JSON.stringify({ ...analysis, revision: 2 }))
+    memory.files.set(`${prefix}outcome-${version}.json`, JSON.stringify({
+      ...outcome, tradeDate: '2026-09-09', generatedAt: '2026-09-09T15:31:00+08:00',
+    }))
+    expect(await fetchLimitLadderNextDay(asof)).toMatchObject({
+      tradeDate: '2026-09-09', outcome: { signalRevision: 1, signalHash: outcome.signalHash },
+    })
+  })
+
+  it('does not let weekday fallback extend the signal revision cutoff', () => {
+    const { analysis, evidence } = fixture()
+    setTradingCalendarForTests({ source: 'partial', isKnownDate: (date) => date === asof, isTradingDay: () => true })
+    expect(canRecoverLadderArchive(analysis, evidence).eligible).toBe(false)
+  })
+})
 
 describe('frozen ladder LHB recovery', () => {
   it('adds actual date-specific LHB and a revision without fetching or changing current market inputs', async () => {

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url'
 import { shanghaiClock } from '../lib/cache'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
-import { activeTradingCalendar, isTradingDayAt, shanghaiClockAt } from './tradingCalendar'
+import { activeTradingCalendar, isTradingDayAt, nextConfirmedTradingDate, shanghaiClockAt } from './tradingCalendar'
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { todayShanghai } from '../lib/time'
@@ -40,7 +40,7 @@ import {
   fetchTencentBatchQuotes,
 } from './screenerLiveQuotes'
 import type { ScreenerLiveQuote } from './screenerDataContract'
-import { fetchTradingDates } from './moneyflow'
+import { promotionBarEvidence, readFrozenLadderSignal, type LadderSignalPin } from './ladderSignal'
 import {
   auctionBriefPhaseForMinutes,
   generateAndDispatchAuctionBrief,
@@ -691,6 +691,7 @@ export type LadderOutcomePopulation = 'formal' | 'wait-open'
 export type LadderOutcomeStatus = 'promoted' | 'failed' | 'unresolved'
 
 export interface LadderOutcomeRow {
+  promotionScore?: number | null
   code: string
   name: string
   candidateRank: number | null
@@ -759,7 +760,7 @@ export interface LadderOutcomeSummary {
   >
 }
 
-export interface LadderOutcomeArchive {
+export interface LadderOutcomeArchive extends Partial<LadderSignalPin> {
   signalDate: string
   tradeDate: string
   generatedAt: string
@@ -1138,18 +1139,17 @@ function recentArchivedAnalyses(asof: string, limit = 5): LimitLadderAnalysis[] 
 }
 
 function previousArchivedAnalysis(asof: string): LimitLadderAnalysis | null {
-  return recentArchivedAnalyses(asof, 1).at(-1) ?? null
+  const previous = recentArchivedAnalyses(asof, 1).at(-1)
+  return previous && nextConfirmedTradingDate(previous.asof) === asof ? previous : null
 }
 
 function archivedPromotionObservations(asof: string): PromotionObservation[] {
   return archivedAnalysisDates(asof)
     .slice(-60)
     .flatMap((signalDate) => {
-      const path = existingOutcomePath(signalDate)
-      const archive = path
-        ? readJson<{ rows?: Array<Partial<LadderOutcomeRow>> }>(path)
-        : null
-      return (archive?.rows ?? [])
+      const archive = readOutcomeArchive(signalDate)?.outcome
+      if (!archive || archive.ruleVersion !== LIMIT_LADDER_RULE_VERSION || archive.tradeDate > asof) return []
+      return archive.rows
         .filter(
           (row) =>
             row.fullLanePool !== false &&
@@ -2982,13 +2982,7 @@ export function canRecoverLadderArchive(
   }
   if (!analysis.archived) reasons.push('缺少已冻结的分析归档')
   if (!calendar.isTradingDay(analysis.asof)) reasons.push('归档日期不是交易日')
-  const nextDate = new Date(`${analysis.asof}T00:00:00Z`)
-  let nextTradingDate: string | null = null
-  for (let day = 0; day < 31; day++) {
-    nextDate.setUTCDate(nextDate.getUTCDate() + 1)
-    const date = nextDate.toISOString().slice(0, 10)
-    if (calendar.isTradingDay(date)) { nextTradingDate = date; break }
-  }
+  const nextTradingDate = nextConfirmedTradingDate(analysis.asof, calendar)
   const closeMs = Date.parse(`${analysis.asof}T15:00:00+08:00`)
   const cutoffMs = nextTradingDate ? Date.parse(`${nextTradingDate}T09:15:00+08:00`) : NaN
   if (!Number.isFinite(cutoffMs) || nowMs < closeMs || nowMs >= cutoffMs) {
@@ -3621,24 +3615,6 @@ interface LegacyAuctionSnapshot {
   quotes: Record<string, ScreenerLiveQuote>
 }
 
-interface LegacyLadderOutcomeArchive {
-  signalDate: string
-  tradeDate: string
-  generatedAt: string
-  ruleVersion?: string
-  rows: Array<{
-    code: string
-    name: string
-    candidateRank: number | null
-    fromBoards: number
-    promoted: boolean
-    tradable: boolean
-    openToClosePct: number | null
-    mfePct: number | null
-    maePct: number | null
-  }>
-}
-
 function auctionProcessPath(
   signalDate: string,
   version = LIMIT_LADDER_RULE_VERSION,
@@ -3802,69 +3778,38 @@ export function buildOutcomeSummary(rows: LadderOutcomeRow[]): LadderOutcomeSumm
   }
 }
 
-function normalizeOutcomeArchive(
-  value: LadderOutcomeArchive | LegacyLadderOutcomeArchive,
-  analysis: LimitLadderAnalysis,
-): LadderOutcomeArchive {
-  if ('summary' in value && value.summary && value.rows.every((row) => 'population' in row)) {
-    return value as LadderOutcomeArchive
-  }
-  const formalCodes = new Set(formalCandidateRows(analysis).map((stock) => stock.code))
-  const legacy = value as LegacyLadderOutcomeArchive
-  const rows: LadderOutcomeRow[] = legacy.rows.map((row) => {
-    const unresolved =
-      !row.promoted &&
-      !row.tradable &&
-      row.openToClosePct == null &&
-      row.mfePct == null &&
-      row.maePct == null
-    const population: LadderOutcomePopulation = formalCodes.has(row.code)
-      ? 'formal'
-      : 'wait-open'
-    return {
-      ...row,
-      population,
-      promotionLane: `${row.fromBoards}进${row.fromBoards + 1}`,
-      targetBoards: row.fromBoards + 1,
-      resultStatus: unresolved ? 'unresolved' : row.promoted ? 'promoted' : 'failed',
-      promoted: unresolved ? null : row.promoted,
-      tradable: unresolved ? null : row.tradable,
-      unresolvedReason: unresolved ? '旧版结果缺少有效行情，无法区分失败与缺失' : '',
-    }
-  })
-  return {
-    signalDate: legacy.signalDate,
-    tradeDate: legacy.tradeDate,
-    generatedAt: legacy.generatedAt,
-    ruleVersion: legacy.ruleVersion ?? 'limit-ladder-v2',
-    summary: buildOutcomeSummary(rows),
-    rows,
-  }
+function sessionMatcher(analysis: LimitLadderAnalysis, tradeDate: string | null) {
+  return <T extends { signalDate: string; tradeDate: string; ruleVersion: string }>(snapshot: T | null) =>
+    snapshot && snapshot.signalDate === analysis.asof && snapshot.tradeDate === tradeDate &&
+      snapshot.ruleVersion === analysis.ruleVersion ? snapshot : null
 }
 
 function readOutcomeArchive(
   signalDate: string,
-  analysis: LimitLadderAnalysis,
-): LadderOutcomeArchive | null {
+): { analysis: LimitLadderAnalysis; outcome: LadderOutcomeArchive } | null {
   const path = existingOutcomePath(signalDate)
-  const value = path
-    ? readJson<LadderOutcomeArchive | LegacyLadderOutcomeArchive>(path)
-    : null
-  return value ? normalizeOutcomeArchive(value, analysis) : null
+  const outcome = path ? readJson<LadderOutcomeArchive>(path) : null
+  if (!outcome || outcome.signalDate !== signalDate || path !== outcomePath(signalDate, outcome.ruleVersion) ||
+      !Array.isArray(outcome.rows) || !outcome.summary || outcome.rows.some((row) =>
+        !row || (row.population !== 'formal' && row.population !== 'wait-open'))) return null
+  const signal = readFrozenLadderSignal(archiveDir(signalDate), outcome, 'verify')
+  return signal ? { analysis: signal.analysis, outcome } : null
 }
 
 async function maybeArchivePreviousOutcome(
   tradeDate: string,
   current: LimitLadderAnalysis,
-  previous: LimitLadderAnalysis | null,
+  prior: LimitLadderAnalysis | null,
 ): Promise<void> {
   if (
-    !isLadderOutcomeWindow() ||
-    !previous ||
-    !!existingOutcomePath(previous.asof)
-  ) {
-    return
-  }
+    !isLadderOutcomeWindow() || !prior || current.asof !== tradeDate ||
+    prior.ruleVersion !== LIMIT_LADDER_RULE_VERSION || existingOutcomePath(prior.asof)
+  ) return
+  const frozen = readFrozenLadderSignal(archiveDir(prior.asof), {
+    signalDate: prior.asof, tradeDate, ruleVersion: prior.ruleVersion, signalRevision: prior.revision ?? 1,
+  }, 'pin')
+  if (!frozen) return
+  const previous = frozen.analysis
   const formalCodes = new Set(formalCandidateRows(previous).map((stock) => stock.code))
   // Archive the complete lane population, not only formal/wait-open rows.
   // This is the denominator for an unbiased environment prior; the old
@@ -3877,33 +3822,22 @@ async function maybeArchivePreviousOutcome(
   )
   if (!candidates.length) return
   const currentMap = new Map(current.stocks.map((stock) => [stock.code, stock]))
+  const sameSession = sessionMatcher(previous, tradeDate)
   const priorHighBoardPath = existingHighBoardArchivePath(previous.asof)
   const highBoardArchive = priorHighBoardPath
-    ? readJson<HighBoardAuctionArchive>(priorHighBoardPath)
+    ? sameSession(readJson<HighBoardAuctionArchive>(priorHighBoardPath))
     : null
   const riskContext = highBoardArchive?.open ?? highBoardArchive?.auction ?? null
-  const marketArchive = readMarketGateArchive(previous.asof)
+  const marketArchive = sameSession(readMarketGateArchive(previous.asof))
   const marketGate = marketArchive?.open ?? marketArchive?.auction ?? null
   const rows = await mapLimit(candidates, 6, async (stock): Promise<LadderOutcomeRow> => {
-    let bar: KlineBar | undefined
-    let previousClose: number | null = null
-    try {
-      const result = await fetchStockKline(stock.code, 101, 12, { adjustment: 'raw' })
-      const index = result.klines.findIndex((item) => item.date === tradeDate)
-      bar = index >= 0 ? result.klines[index] : undefined
-      previousClose = index > 0 ? result.klines[index - 1].close : null
-    } catch {
-      bar = undefined
-    }
+    const result = await fetchStockKline(stock.code, 101, 12, { adjustment: 'raw' }).catch(() => null)
     const targetBoards = stock.consecutiveDays + 1
-    const ladderPromoted =
+    const ladderPromoted = !current.quality.degraded && current.quality.settled === true &&
       (currentMap.get(stock.code)?.consecutiveDays ?? 0) >= targetBoards
-    const klinePromoted =
-      !!bar &&
-      previousClose != null &&
-      isLimitUpDay(bar, previousClose, stock.code)
-    const resolved = !!bar || ladderPromoted
-    const promoted = resolved ? ladderPromoted || klinePromoted : null
+    const { promoted, bar, reason } = promotionBarEvidence(
+      stock.code, previous.asof, tradeDate, result?.klines ?? [], ladderPromoted,
+    )
     // A daily bar cannot prove that a next-day order joined the queue or
     // obtained a fill. Keep promotion and the open/close mark, but never turn
     // a non-one-price daily bar into a tradable fill by default.
@@ -3930,6 +3864,7 @@ async function maybeArchivePreviousOutcome(
       name: stock.name,
       candidateRank: stock.candidateRank ?? null,
       population: formalCodes.has(stock.code) ? 'formal' : 'wait-open',
+      promotionScore: stock.promotionScore ?? stock.score,
       promotionLane:
         stock.promotionLane ?? `${stock.consecutiveDays}进${stock.consecutiveDays + 1}`,
       fromBoards: stock.consecutiveDays,
@@ -3937,7 +3872,7 @@ async function maybeArchivePreviousOutcome(
       resultStatus,
       promoted,
       tradable,
-      unresolvedReason: resolved ? (bar ? '缺少逐笔/分钟盘口，无法证明成交' : '') : '次日K线与连板结果均缺失',
+      unresolvedReason: reason,
       nextDayOpenToCloseMark: bar && bar.open > 0 ? r2(((bar.close - bar.open) / bar.open) * 100) : null,
       markPositive: bar && bar.open > 0 ? bar.close > bar.open : null,
       realizedNetReturnPct: null,
@@ -3981,7 +3916,9 @@ async function maybeArchivePreviousOutcome(
     signalDate: previous.asof,
     tradeDate,
     generatedAt: new Date().toISOString(),
-    ruleVersion: LIMIT_LADDER_RULE_VERSION,
+    ruleVersion: previous.ruleVersion,
+    signalRevision: frozen.signalRevision,
+    signalHash: frozen.signalHash,
     summary,
     rows,
   } satisfies LadderOutcomeArchive)
@@ -5836,42 +5773,6 @@ function legacyAuctionProcess(
   }
 }
 
-async function resolveNextTradeDate(
-  signalDate: string,
-  nowDate: string,
-  outcome?: LadderOutcomeArchive | null,
-): Promise<string | null> {
-  if (outcome?.tradeDate) return outcome.tradeDate
-  // The next analysis archive is not a trading calendar. If an intermediate
-  // signal day is missing, using a later archive (for example 08-31) would
-  // incorrectly label the 08-28 outcome as 08-31. Resolve the calendar first.
-  const dates = await fetchTradingDates(nowDate).catch(() => [])
-  const calendarNext = dates
-    .filter((date) => date > signalDate)
-    .sort()
-    .at(0)
-  if (calendarNext) return calendarNext
-  // When the provider calendar is unavailable, only use an already archived
-  // date that is not later than today. Never use a future/current analysis as
-  // a substitute for the missing next trading session.
-  const archivedNext = allArchivedAnalysisDates()
-    .filter((date) => date > signalDate && date <= nowDate)
-    .sort()
-    .at(0)
-  if (archivedNext) return archivedNext
-  const latestSignal = archivedAnalysisDates(nowDate).at(-1)
-  const clock = shanghaiClock()
-  if (
-    latestSignal === signalDate &&
-    nowDate > signalDate &&
-    clock.day >= 1 &&
-    clock.day <= 5
-  ) {
-    return nowDate
-  }
-  return null
-}
-
 export class LadderFormalEligibilityError extends Error {
   readonly code = 'LADDER_FORMAL_INELIGIBLE'
   constructor(message: string, readonly reasons: string[] = []) {
@@ -5901,7 +5802,8 @@ export async function fetchLimitLadderNextDay(
   signalDate: string,
 ): Promise<LimitLadderNextDay> {
   if (!safeDate(signalDate)) throw new Error('signalDate 必须是 YYYY-MM-DD')
-  const analysis = await fetchLimitLadderAnalysis(signalDate)
+  const pair = readOutcomeArchive(signalDate)
+  const analysis = pair?.analysis ?? await fetchLimitLadderAnalysis(signalDate)
   assertLadderFormalSignal(analysis)
   const sentimentQuant = analysis.sentimentQuant ?? readLadderSentimentQuant(signalDate)
   const baseRows = candidateMonitorRows(analysis)
@@ -5909,27 +5811,31 @@ export async function fetchLimitLadderNextDay(
   const nowDate = todayShanghai()
   const clock = shanghaiClock()
   const warnings: string[] = []
-  let outcome = readOutcomeArchive(signalDate, analysis)
-  const tradeDate = await resolveNextTradeDate(signalDate, nowDate, outcome)
+  let outcome = pair?.outcome ?? null
+  const tradeDate = nextConfirmedTradingDate(signalDate)
+  if (!tradeDate) warnings.push('交易日历覆盖不足，无法确认下一交易日')
+  if (!outcome && existingOutcomePath(signalDate)) warnings.push('结果档与信号日期、版本、修订或哈希不匹配，未采用')
 
   if (
     tradeDate === nowDate &&
     isLadderOutcomeWindow(clock) &&
-    !outcome
+    !outcome && !existingOutcomePath(signalDate)
   ) {
     const current = await fetchLimitLadderAnalysis(nowDate)
     await maybeArchivePreviousOutcome(nowDate, current, analysis)
-    outcome = readOutcomeArchive(signalDate, analysis)
+    outcome = readOutcomeArchive(signalDate)?.outcome ?? null
   }
 
-  const storedProcess =
+  const sameSession = sessionMatcher(analysis, tradeDate)
+  const storedProcess = sameSession(
     readJson<AuctionProcessArchive>(
       auctionProcessPath(signalDate, analysis.ruleVersion),
     ) ??
-    legacyAuctionProcess(signalDate, analysis)
-  const storedConfirmation = readJson<ConfirmationSnapshot>(
-    confirmationSnapshotPath(signalDate, analysis.ruleVersion),
+    legacyAuctionProcess(signalDate, analysis),
   )
+  const storedConfirmation = sameSession(readJson<ConfirmationSnapshot>(
+    confirmationSnapshotPath(signalDate, analysis.ruleVersion),
+  ))
   const storedContext = buildAuctionContext({
     process: storedProcess,
     analysisRows: analysis.stocks,
@@ -5938,7 +5844,7 @@ export async function fetchLimitLadderNextDay(
   const highBoardPath = existingHighBoardArchivePath(signalDate)
   const storedHighBoard =
     (highBoardPath
-      ? readJson<HighBoardAuctionArchive>(highBoardPath)
+      ? sameSession(readJson<HighBoardAuctionArchive>(highBoardPath))
       : null) ??
     (tradeDate
       ? highBoardContextsFromSnapshots({
@@ -5950,7 +5856,7 @@ export async function fetchLimitLadderNextDay(
       : null)
   const storedHighBoardContext =
     storedHighBoard?.open ?? storedHighBoard?.auction ?? null
-  let marketGateArchive = readMarketGateArchive(signalDate)
+  let marketGateArchive = sameSession(readMarketGateArchive(signalDate))
   if (
     tradeDate === nowDate &&
     isPremarketGateCaptureWindow(clock) &&
@@ -6000,6 +5906,8 @@ export async function fetchLimitLadderNextDay(
     if (
       archivedSettlement?.stage === 'settled' &&
       archivedSettlement.tradeDate === settledTradeDate &&
+      archivedSettlement.outcome?.signalHash === outcome?.signalHash &&
+      archivedSettlement.outcome?.signalRevision === outcome?.signalRevision &&
       archivedSettlement.outcome?.generatedAt === outcome?.generatedAt
     ) {
       return {

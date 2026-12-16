@@ -1,10 +1,7 @@
-import {
-  defaultSecurityMaster,
-  isRiskWarningActive,
-  type SecurityMasterSnapshot,
-} from './securityMaster'
-
-export const MAIN_BOARD_RISK_WARNING_CHANGE_DATE = '2026-07-06'
+import { confirmedListingSessions } from '../services/tradingCalendar'
+import { defaultSecurityMaster, type SecurityMasterSnapshot } from './securityMaster'
+import { limitPercent } from './limitPercent'
+export { MAIN_BOARD_RISK_WARNING_CHANGE_DATE } from './limitPercent'
 
 export interface PriceLimitRuleResult {
   upperPct: number | null
@@ -26,12 +23,15 @@ export interface PriceLimitInput {
   listedTradingDays?: number | null
 }
 
-export const PRICE_LIMIT_RULE_VERSION = 'cn-a-share-price-limit-rules-2026-07-06'
+export const PRICE_LIMIT_RULE_VERSION = 'cn-a-share-price-limit-rules-2026-07-06-ticks-v2'
 
 export function priceLimitRules(input: PriceLimitInput): PriceLimitRuleResult {
   const security = defaultSecurityMaster(input.code, input.asOfDate, input.security ?? {})
   const reasons: string[] = []
-  if (!(input.previousClose > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(input.asOfDate)) {
+  const close = priceUnits(input.previousClose)
+  const tick = priceUnits(security.tickSize)
+  const date = Date.parse(input.asOfDate)
+  if (close == null || tick == null || !Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== input.asOfDate) {
     return result(null, null, security.tickSize, true, false, ['昨收或生效日期无效'])
   }
   if (security.suspended) {
@@ -40,14 +40,21 @@ export function priceLimitRules(input: PriceLimitInput): PriceLimitRuleResult {
   if (security.board === 'unknown' || security.exchange === 'UNKNOWN') {
     return result(null, null, security.tickSize, true, false, ['证券交易所/板块未知'])
   }
-  const noLimit = isNoLimitListingDay(security, input.asOfDate, input.listedTradingDays)
-  if (noLimit) {
-    return result(null, null, security.tickSize, true, false, ['上市初期无涨跌幅限制'])
+  // A weekend or holiday must not age a new security out of the no-limit window.
+  const days = input.listedTradingDays ?? (security.listingDate
+    ? confirmedListingSessions(security.listingDate, input.asOfDate) : null)
+  if (security.listingDate && (days == null || security.listingDate > input.asOfDate)) {
+    return result(null, null, security.tickSize, true, false, ['缺少上市交易日数或尚未上市'])
   }
-  let pct = security.board === 'beijing' ? 30 : security.board === 'chinext' || security.board === 'star' ? 20 : 10
-  if (security.board === 'main' && isRiskWarningActive(security, input.asOfDate) && input.asOfDate < MAIN_BOARD_RISK_WARNING_CHANGE_DATE) pct = 5
-  const upper = roundPrice(input.previousClose * (1 + pct / 100), security.tickSize)
-  const lower = roundPrice(input.previousClose * (1 - pct / 100), security.tickSize)
+  if (days != null && (!Number.isSafeInteger(days) || days <= (security.board === 'beijing' ? 1 : 5))) {
+    return result(null, null, security.tickSize, true, false, ['上市初期无涨跌幅限制或交易日数无效'])
+  }
+  const pct = limitPercent(security, input.asOfDate)
+  const upper = roundedLimit(close, tick, 100 + pct)
+  const lower = roundedLimit(close, tick, 100 - pct)
+  if (!(upper > 0 && lower > 0 && upper > lower)) {
+    return result(null, null, security.tickSize, true, false, ['价格超出可审计范围'])
+  }
   return result(pct, pct, security.tickSize, false, false, reasons, upper, lower)
 }
 
@@ -74,19 +81,50 @@ function result(
   }
 }
 
-function isNoLimitListingDay(security: SecurityMasterSnapshot, asOfDate: string, listedTradingDays: number | null | undefined): boolean {
-  if (listedTradingDays != null) {
-    if (security.board === 'beijing') return listedTradingDays <= 1
-    return listedTradingDays <= 5
+// Fixed-point decimal price units. Keep percentage products and half-tick
+// ties integral, then divide once to return a canonical JS decimal (e.g. 11.04).
+const SCALE = 1_000_000
+
+function priceUnits(value: number): number | null {
+  const scaled = value * SCALE
+  const units = Math.round(scaled)
+  if (!Number.isFinite(value) || units <= 0 || !Number.isSafeInteger(units * 200)) return null
+  return Math.abs(units - scaled) <= 4 * Number.EPSILON * scaled ? units : null
+}
+
+function roundedLimit(close: number, tick: number, numerator: number): number {
+  const ticks = Math.floor((close * numerator + tick * 50) / (tick * 100))
+  return ticks * tick / SCALE
+}
+
+export function priceTicks(value: number, tickSize = 0.01): number | null {
+  const units = priceUnits(value)
+  const tick = priceUnits(tickSize)
+  return units != null && tick != null && units % tick === 0 ? units / tick : null
+}
+
+// A malformed bar is not evidence of either a fill or a failed promotion.
+export function checkedBarTicks(
+  bar: { open: number; high: number; low: number; close: number },
+  tickSize: number,
+  limits?: PriceLimitRuleResult,
+): { high: number; low: number } | null {
+  const [open, high, low, close] = [bar.open, bar.high, bar.low, bar.close].map((price) => priceTicks(price, tickSize))
+  if (open == null || high == null || low == null || close == null ||
+      low > Math.min(open, close) || high < Math.max(open, close)) return null
+  if (limits) {
+    const lower = priceTicks(limits.lowerPrice ?? 0, tickSize)
+    const upper = priceTicks(limits.upperPrice ?? 0, tickSize)
+    if (lower == null || upper == null || high > upper || low < lower) return null
   }
-  if (!security.listingDate) return false
-  const elapsed = Math.floor((Date.parse(asOfDate) - Date.parse(security.listingDate)) / 86_400_000)
-  return elapsed >= 0 && elapsed <= (security.board === 'beijing' ? 0 : 4)
+  return { high, low }
 }
 
 export function roundPrice(value: number, tickSize = 0.01): number {
-  if (!(value > 0) || !(tickSize > 0)) return value
-  return Math.round((value + Number.EPSILON) / tickSize) * tickSize
+  const units = priceUnits(value)
+  const tick = priceUnits(tickSize)
+  if (units == null || tick == null) return value
+  return roundedLimit(units, tick, 100)
 }
 
 export function priceLimitPrice(input: PriceLimitInput, direction: 'up' | 'down'): number | null {
@@ -95,6 +133,6 @@ export function priceLimitPrice(input: PriceLimitInput, direction: 'up' | 'down'
 }
 
 export function isAtPriceLimit(price: number, limitPrice: number | null, tickSize = 0.01): boolean {
-  void tickSize
-  return limitPrice != null && Number.isFinite(price) && price === limitPrice
+  const ticks = priceTicks(price, tickSize)
+  return limitPrice != null && ticks != null && ticks === priceTicks(limitPrice, tickSize)
 }
