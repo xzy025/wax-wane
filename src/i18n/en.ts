@@ -343,13 +343,13 @@ export default {
     costHint: 'FIFO can be added after MVP validation.',
   },
   metrics: {
-    realizedPnl: ['Realized PnL', '+7.8%'],
-    winRate: ['Win Rate', '24 closed trades'],
+    realizedPnl: ['Realized PnL', 'Closed cycles, net of fees'],
+    winRate: ['Win Rate', '{0} closed trades'],
     payoff: ['Payoff Ratio', 'avg win / avg loss'],
-    fees: ['Total Fees', '0.19% turnover'],
+    fees: ['Total Fees', '{0}% of closed turnover'],
   },
   dashboard: {
-    equityTitle: 'Equity Curve',
+    equityTitle: 'Cumulative Closed PnL',
     equityDesc: 'Realized PnL trend from closed trade groups.',
     riskTitle: 'Risk Alerts',
     riskDesc: 'Behavior issues that need review.',
@@ -363,7 +363,7 @@ export default {
     ],
     alertOpenLoss: {
       title: 'Open losers',
-      text: '{0} open positions losing {1}; {2} held for {3} days.',
+      text: '{0} open cycles with realized losses of {1}; {2} held for {3} days.',
     },
     alertLateStop: {
       title: 'Late stop loss',
@@ -412,7 +412,10 @@ export default {
     confirmImport: 'Confirm import',
     doneTitle: 'Import complete',
     doneCount: '{0} records imported',
-    doneWarnings: ', {0} warnings',
+    doneWarnings: ', {0} excluded (oversells kept in ledger, malformed rows rejected)',
+    storageWarning: 'Local ledger storage unavailable. Changes may be lost on refresh. Keep the original statement and check browser storage permissions and space.',
+    doneSkipped: ', {0} duplicates skipped',
+    ambiguous: '{0} rows without fill IDs matched existing occurrences. Check distinct executions against IDs or timestamps.',
     importMore: 'Import more',
     columnMappingTitle: 'Column Mapping',
     columnMappingDesc: 'Select the source column for each standard field',
@@ -501,7 +504,7 @@ export default {
     },
     quant: {
       title: 'Quantitative Metrics',
-      desc: 'Professional metrics computed from closed trades',
+      desc: 'Net PnL per closed cycle only. Account returns and risk require daily NAV and cash flows.',
       noData: 'No closed trades yet; quantitative metrics unavailable.',
       sharpe: 'Sharpe Ratio',
       maxDrawdown: 'Max Drawdown',

@@ -125,7 +125,7 @@ describe('mapAndValidate', () => {
     expect(trades).toHaveLength(1)
     expect(trades[0].side).toBe('buy')
     expect(trades[0].quantity).toBe(1000)
-    expect(trades[0].netAmount).toBe(10500 - 5 - 0 - 1)
+    expect(trades[0].netAmount).toBe(10500 + 5 + 0 + 1)
   })
 
   it('falls back to quantity * price when gross amount is missing', () => {
@@ -160,5 +160,34 @@ describe('mapAndValidate', () => {
     expect(errors[0]).toContain('缺少成交日期')
     expect(errors[1]).toContain('数量无效')
     expect(errors[2]).toContain('价格无效')
+  })
+})
+
+describe('full statement import', () => {
+  const header = ['成交日期', '证券代码', '买卖方向', '成交数量', '成交价格']
+  const valid = ['20260105', '600000', '买入', '100', '10']
+  const rows = [header, ...Array.from({ length: 55 }, () => valid)]
+
+  it.each(['csv', 'xlsx'])('keeps a bounded preview without truncating %s imports', async (format) => {
+    const file = format === 'csv'
+      ? new File([rows.map((r) => r.join(',')).join('\r\n')], 'demo.csv')
+      : makeExcelFile({Sheet1: rows})
+    const preview = await parseFile(file)
+    expect(preview.rows).toHaveLength(50)
+    expect(preview.totalRows).toBe(55)
+    const result = mapAndValidate(preview, fullMapping)
+    expect(result.trades).toHaveLength(55)
+    expect(result.trades[0].tradeDate).toBe('2026-01-05')
+  })
+
+  it('never turns unknown sides, impossible dates or malformed numbers into valid fills', () => {
+    const rows = [
+      ['2026-01-05', '600000', '转账', '100', '10'],
+      ['2026-02-30', '600000', '买入', '100', '10'],
+      ['2026-01-05', '600000', '买入', '100units', '10'],
+    ]
+    const result = mapAndValidate({ headers: header, rows, totalRows: rows.length }, fullMapping)
+    expect(result.trades).toHaveLength(0)
+    expect(result.errors).toHaveLength(3)
   })
 })

@@ -4,10 +4,11 @@ import React, {
   useContext,
   useEffect,
   useReducer,
+  useState,
   type ReactNode,
 } from 'react'
 import type { ParsedTrade, ReviewNote, TradeGroup } from '../types'
-import { tradeGroups as mockTradeGroups } from '../data/mock'
+import { editLedger, hydrateLedger, type Ledger } from '../engine/ledger'
 import {
   probeBackendDb,
   syncImportBatch,
@@ -29,45 +30,63 @@ export interface AppState {
   tradeGroups: TradeGroup[]
   reviewNotes: Record<string, ReviewNote>
   importBatches: ImportBatch[]
+  storageWarning?: boolean
 }
 
 type Action =
-  | { type: 'ADD_TRADES'; payload: ParsedTrade[] }
-  | { type: 'SET_TRADE_GROUPS'; payload: TradeGroup[] }
+  | { type: 'IMPORT_LEDGER'; payload: { next: Ledger; added: ParsedTrade[]; batch: ImportBatch } }
   | { type: 'UPDATE_REVIEW_NOTE'; payload: { groupId: string; note: ReviewNote } }
   | { type: 'UPDATE_TRADE'; payload: { index: number; trade: ParsedTrade } }
-  | { type: 'ADD_IMPORT_BATCH'; payload: ImportBatch }
-  | { type: 'LOAD_STATE'; payload: Partial<AppState> }
 
 const STORAGE_KEY = 'trade-review-state'
 
 function loadFromStorage(): Partial<AppState> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) return JSON.parse(raw)
-  } catch {}
-  return {}
+    if (!raw) return {}
+    const saved = JSON.parse(raw)
+    if (
+      !Array.isArray(saved?.trades) || !Array.isArray(saved?.tradeGroups) ||
+      (saved.importBatches !== undefined && !Array.isArray(saved.importBatches)) ||
+      (saved.reviewNotes !== undefined && (
+        !saved.reviewNotes || typeof saved.reviewNotes !== 'object' || Array.isArray(saved.reviewNotes)
+      ))
+    ) return { storageWarning: true }
+
+    // Hydration can fail on a syntactically valid snapshot with a malformed
+    // legacy row. Keep the original bytes and expose the same read warning.
+    return { ...saved, ...hydrateLedger(saved) }
+  } catch {
+    // Never replace an unreadable existing snapshot with the default state.
+    return { storageWarning: true }
+  }
 }
 
 function saveToStorage(state: AppState) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-  } catch {}
+    return true
+  } catch {
+    return false
+  }
 }
 
 const initialState: AppState = {
   trades: [],
-  tradeGroups: mockTradeGroups,
+  tradeGroups: [],
   reviewNotes: {},
   importBatches: [],
 }
 
 function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
-    case 'ADD_TRADES':
-      return { ...state, trades: [...state.trades, ...action.payload] }
-    case 'SET_TRADE_GROUPS':
-      return { ...state, tradeGroups: action.payload }
+    case 'IMPORT_LEDGER':
+      return {
+        ...state,
+        trades: action.payload.next.trades,
+        tradeGroups: action.payload.next.tradeGroups,
+        importBatches: [...state.importBatches, action.payload.batch],
+      }
     case 'UPDATE_REVIEW_NOTE':
       return {
         ...state,
@@ -76,15 +95,8 @@ function reducer(state: AppState, action: Action): AppState {
           [action.payload.groupId]: action.payload.note,
         },
       }
-    case 'UPDATE_TRADE': {
-      const trades = [...state.trades]
-      trades[action.payload.index] = action.payload.trade
-      return { ...state, trades }
-    }
-    case 'ADD_IMPORT_BATCH':
-      return { ...state, importBatches: [...state.importBatches, action.payload] }
-    case 'LOAD_STATE':
-      return { ...state, ...action.payload }
+    case 'UPDATE_TRADE':
+      return { ...state, ...editLedger(state, action.payload.index, action.payload.trade) }
     default:
       return state
   }
@@ -100,17 +112,13 @@ const DispatchContext = createContext<React.Dispatch<Action>>(() => {})
  */
 function syncAction(action: Action): void {
   switch (action.type) {
-    case 'ADD_TRADES':
-      syncTrades(action.payload)
-      break
-    case 'SET_TRADE_GROUPS':
-      syncTradeGroups(action.payload)
+    case 'IMPORT_LEDGER':
+      syncTrades(action.payload.added)
+      syncTradeGroups(action.payload.next.tradeGroups)
+      syncImportBatch(action.payload.batch)
       break
     case 'UPDATE_REVIEW_NOTE':
       syncReviewNote(action.payload.groupId, action.payload.note)
-      break
-    case 'ADD_IMPORT_BATCH':
-      syncImportBatch(action.payload)
       break
   }
 }
@@ -121,8 +129,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ...loadFromStorage(),
   }))
 
+  const [writeFailed, setWriteFailed] = useState(false)
   useEffect(() => {
-    saveToStorage(state)
+    if (!state.storageWarning) setWriteFailed(!saveToStorage(state))
   }, [state])
 
   // Detect backend DB availability once; enables write-through sync.
@@ -137,7 +146,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <StateContext.Provider value={state}>
+    <StateContext.Provider value={writeFailed ? { ...state, storageWarning: true } : state}>
       <DispatchContext.Provider value={enhancedDispatch}>{children}</DispatchContext.Provider>
     </StateContext.Provider>
   )

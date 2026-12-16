@@ -4,6 +4,7 @@ import {
   computeWinRate,
   computePayoff,
   computeTotalFees,
+  computeFeeRatio,
   computeTotalPnl,
   computeConsecutiveLosses,
   computeAvgHoldingDays,
@@ -42,10 +43,10 @@ export function execute(args: Record<string, unknown>, state: AppState): Record<
   const strategy = getStringArg(args, 'strategy')
 
   if (startDate) {
-    groups = groups.filter((g) => g.opened >= startDate)
+    groups = groups.filter((g) => (g.closed ?? g.opened) >= startDate)
   }
   if (endDate) {
-    groups = groups.filter((g) => g.opened <= endDate)
+    groups = groups.filter((g) => (g.closed ?? g.opened) <= endDate)
   }
   if (stockCode) {
     groups = groups.filter((g) => g.code === stockCode)
@@ -61,7 +62,7 @@ export function execute(args: Record<string, unknown>, state: AppState): Record<
   const totalPnl = computeTotalPnl(closedGroups)
   const winRate = computeWinRate(closedGroups)
   const payoff = computePayoff(closedGroups)
-  const totalFees = computeTotalFees(groups)
+  const totalFees = computeTotalFees(closedGroups)
   const avgHoldingDays = computeAvgHoldingDays(closedGroups)
   const maxConsecutiveLoss = computeConsecutiveLosses(closedGroups)
 
@@ -85,13 +86,14 @@ export function execute(args: Record<string, unknown>, state: AppState): Record<
     openGroups: groups.filter((g) => !g.closed).length,
     winners: winners.length,
     losers: losers.length,
-    totalPnl: Math.round(totalPnl),
+    totalPnl,
     winRate: Math.round(winRate * 10) / 10,
     payoffRatio: Math.round(payoff * 100) / 100,
-    avgWin: winners.length > 0 ? Math.round(winners.reduce((s, g) => s + g.pnl, 0) / winners.length) : 0,
-    avgLoss: losers.length > 0 ? Math.round(Math.abs(losers.reduce((s, g) => s + g.pnl, 0) / losers.length)) : 0,
+    avgWin: winners.length > 0 ? Math.round(computeTotalPnl(winners) * 100 / winners.length) / 100 : 0,
+    avgLoss: losers.length > 0 ? Math.round(Math.abs(computeTotalPnl(losers)) * 100 / losers.length) / 100 : 0,
     avgHoldingDays,
-    totalFees: Math.round(totalFees),
+    totalFees,
+    feeRatioPercent: computeFeeRatio(closedGroups),
     maxConsecutiveLoss,
     topMistakes,
     disciplineScore: discipline.score,

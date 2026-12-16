@@ -77,7 +77,7 @@ function AppLayout() {
   const [refreshKey, setRefreshKey] = useState(0)
   const location = useLocation()
   const t = translations[language]
-  const { tradeGroups } = useAppState()
+  const { tradeGroups, storageWarning } = useAppState()
   const [selectedGroupId, setSelectedGroupId] = useState(tradeGroups[0]?.id ?? '')
 
   // Auto-sync RAG when trade data changes
@@ -168,6 +168,7 @@ function AppLayout() {
           </header>
         )}
 
+        {storageWarning && <p className="panel" role="alert">{t.import.storageWarning}</p>}
         <ErrorBoundary>
           <Routes>
           <Route
@@ -202,13 +203,14 @@ function AppLayout() {
           <Route
             path="/reviews"
             element={
-              <ReviewView
+              selectedGroup ? <ReviewView
+                key={selectedGroup.id}
                 t={t}
                 selectedGroup={selectedGroup}
-                selectedGroupId={selectedGroupId}
+                selectedGroupId={selectedGroup.id}
                 onSelectGroup={setSelectedGroupId}
                 language={language as 'zh' | 'en'}
-              />
+              /> : <p className="panel">{t.ledger.emptyNoData}</p>
             }
           />
           <Route path="/analytics" element={<AnalyticsView t={t} />} />

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { Tag } from 'phosphor-react'
 import { useAppState, useAppDispatch } from '../store'
 import { formatMoney, translateMap } from '../utils'
@@ -29,32 +29,22 @@ export default function ReviewView({
     executionReview: currentNote?.executionReview ?? '',
     lesson: currentNote?.lesson ?? '',
   })
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => {
-    const note = reviewNotes[selectedGroupId]
-    setForm({
-      buyReason: note?.buyReason ?? '',
-      sellReason: note?.sellReason ?? '',
-      executionReview: note?.executionReview ?? '',
-      lesson: note?.lesson ?? '',
-    })
-  }, [selectedGroupId, reviewNotes])
-
-  const debouncedDispatch = useCallback(
-    (groupId: string, note: typeof form) => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-      debounceRef.current = setTimeout(() => {
-        dispatch({ type: 'UPDATE_REVIEW_NOTE', payload: { groupId, note } })
-      }, 500)
-    },
-    [dispatch],
-  )
+  const pending = useRef<{ timer: ReturnType<typeof setTimeout>; flush: () => void } | null>(null)
+  // The parent keys the form by the effective group ID. Flush before a
+  // selection change/unmount so the next group's typing cannot cancel it.
+  useEffect(() => () => pending.current?.flush(), [])
 
   function handleChange(field: keyof typeof form, value: string) {
     const next = { ...form, [field]: value }
     setForm(next)
-    debouncedDispatch(selectedGroupId, next)
+    if (pending.current) clearTimeout(pending.current.timer)
+    function flush() {
+      if (!pending.current) return
+      clearTimeout(pending.current.timer)
+      pending.current = null
+      dispatch({ type: 'UPDATE_REVIEW_NOTE', payload: { groupId: selectedGroupId, note: next } })
+    }
+    pending.current = { timer: setTimeout(flush, 500), flush }
   }
   return (
     <div className="content-grid review-grid review-view">

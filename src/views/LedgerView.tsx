@@ -1,9 +1,7 @@
-import { useState, useCallback } from 'react'
+import { useState } from 'react'
 import { Funnel, MagnifyingGlass, Warning, PencilSimple, Check, X } from 'phosphor-react'
 import { useAppState, useAppDispatch } from '../store'
-import { buildTradeGroups } from '../engine/tradeGroup'
-import { validateTrades, getPositionQuantities } from '../engine/position'
-import { translateMap, getDateRange, isInDateRange } from '../utils'
+import { getDateRange, isInDateRange } from '../utils'
 import type { Translation, ParsedTrade } from '../types'
 
 interface LedgerViewProps {
@@ -22,7 +20,7 @@ export default function LedgerView({ t, range }: LedgerViewProps) {
   const [editForm, setEditForm] = useState<ParsedTrade | null>(null)
 
   const filteredTrades = trades
-    .filter((trade, i) => {
+    .filter((trade) => {
       if (!range) return true
       const { start, end } = getDateRange(range)
       return isInDateRange(trade.tradeDate, start, end)
@@ -36,13 +34,6 @@ export default function LedgerView({ t, range }: LedgerViewProps) {
       if (sideFilter === 'all') return true
       return trade.side === sideFilter
     })
-
-  const getOriginalIndex = useCallback(
-    (trade: ParsedTrade) => {
-      return trades.indexOf(trade)
-    },
-    [trades],
-  )
 
   function handleStartEdit(trade: ParsedTrade) {
     const idx = trades.indexOf(trade)
@@ -58,12 +49,6 @@ export default function LedgerView({ t, range }: LedgerViewProps) {
   function handleSaveEdit() {
     if (editingIndex === null || !editForm) return
     dispatch({ type: 'UPDATE_TRADE', payload: { index: editingIndex, trade: editForm } })
-    // Rebuild trade groups and revalidate
-    const updatedTrades = [...trades]
-    updatedTrades[editingIndex] = editForm
-    const positions = getPositionQuantities(updatedTrades.slice(0, editingIndex))
-    const validated = validateTrades(updatedTrades, positions)
-    dispatch({ type: 'SET_TRADE_GROUPS', payload: buildTradeGroups(validated) })
     setEditingIndex(null)
     setEditForm(null)
   }
@@ -116,7 +101,7 @@ export default function LedgerView({ t, range }: LedgerViewProps) {
         </div>
         {filteredTrades.length > 0 ? (
           filteredTrades.map((trade, index) => {
-            const isEditing = editingIndex === trades.indexOf(trade)
+            const isEditing = editingIndex !== null && trades[editingIndex] === trade
             return isEditing && editForm ? (
               <div className="table-row row-editing" key={`edit-${index}`}>
                 <span>

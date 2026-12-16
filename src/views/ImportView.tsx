@@ -7,8 +7,7 @@ import {
   type CsvPreview,
   type ColumnMapping,
 } from '../engine/csvParser'
-import { buildTradeGroups } from '../engine/tradeGroup'
-import { validateTrades, getPositionQuantities } from '../engine/position'
+import { importLedger } from '../engine/ledger'
 import { useAppState, useAppDispatch } from '../store'
 import { fmt } from '../i18n'
 import type { Translation } from '../types'
@@ -34,12 +33,18 @@ export default function ImportView({ t }: ImportViewProps) {
     commission: '',
     stampTax: '',
     transferFee: '',
+    otherFee: '',
     netAmount: '',
   })
   const [validationErrors, setValidationErrors] = useState<string[]>([])
-  const [importResult, setImportResult] = useState<{ count: number; errors: number } | null>(null)
+  const [importResult, setImportResult] = useState<{
+    count: number
+    errors: number
+    skipped: number
+    ambiguous: number
+  } | null>(null)
   const dispatch = useAppDispatch()
-  const { trades } = useAppState()
+  const ledger = useAppState()
 
   const handleFileSelect = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -62,7 +67,10 @@ export default function ImportView({ t }: ImportViewProps) {
               return lower.includes('数量') || lower.includes('qty') || lower.includes('quantity')
             if (field.key === 'price') return lower.includes('价格') || lower.includes('price')
             if (field.key === 'grossAmount')
-              return lower.includes('金额') || lower.includes('amount')
+              return (
+                !/实收|净额|发生|net/.test(lower) &&
+                (lower.includes('金额') || lower.includes('amount'))
+              )
             if (field.key === 'commission')
               return (
                 lower.includes('佣金') || lower.includes('commission') || lower.includes('手续费')
@@ -70,10 +78,11 @@ export default function ImportView({ t }: ImportViewProps) {
             if (field.key === 'stampTax') return lower.includes('印花') || lower.includes('stamp')
             if (field.key === 'transferFee')
               return lower.includes('过户') || lower.includes('transfer')
+            if (field.key === 'otherFee') return /其他费|其它费|other.?fee/.test(lower)
             if (field.key === 'netAmount') return lower.includes('实收') || lower.includes('net')
             return false
           })
-          if (match) autoMapping[field.key] = match
+          autoMapping[field.key] = match ?? ''
         }
         setMapping(autoMapping)
         setStep('mapping')
@@ -90,27 +99,33 @@ export default function ImportView({ t }: ImportViewProps) {
     setValidationErrors(errors)
 
     if (parsed.length > 0) {
-      const existingPositions = getPositionQuantities(trades)
-      const validated = validateTrades(parsed, existingPositions)
-      dispatch({ type: 'ADD_TRADES', payload: validated })
-      // Rebuild trade groups from all trades
-      const allTrades = [...trades, ...validated]
-      const groups = buildTradeGroups(allTrades)
-      dispatch({ type: 'SET_TRADE_GROUPS', payload: groups })
-      dispatch({
-        type: 'ADD_IMPORT_BATCH',
-        payload: {
-          id: `batch-${Date.now()}`,
-          filename: 'import.csv',
-          importedAt: new Date().toISOString(),
-          rowCount: preview.totalRows,
-          status: errors.length > 0 ? 'draft' : 'imported',
-        },
+      const result = importLedger(ledger, parsed)
+      const warnings = errors.length + result.errors
+      if (result.added.length) {
+        dispatch({
+          type: 'IMPORT_LEDGER',
+          payload: {
+            next: result.next,
+            added: result.added,
+            batch: {
+              id: `batch-${Date.now()}`,
+              filename: fileRef.current?.files?.[0]?.name ?? 'import.csv',
+              importedAt: new Date().toISOString(),
+              rowCount: result.added.length,
+              status: warnings ? 'draft' : 'imported',
+            },
+          },
+        })
+      }
+      setImportResult({
+        count: result.added.length - result.errors,
+        errors: warnings,
+        skipped: result.skipped,
+        ambiguous: result.ambiguous,
       })
-      setImportResult({ count: parsed.length, errors: errors.length })
       setStep('done')
     }
-  }, [preview, mapping, dispatch, trades])
+  }, [preview, mapping, dispatch, ledger])
 
   const handleReset = useCallback(() => {
     setStep('upload')
@@ -161,7 +176,11 @@ export default function ImportView({ t }: ImportViewProps) {
               <p>
                 {fmt(t.import.doneCount, importResult?.count ?? 0)}
                 {importResult?.errors ? fmt(t.import.doneWarnings, importResult.errors) : ''}
+                {importResult?.skipped ? fmt(t.import.doneSkipped, importResult.skipped) : ''}
               </p>
+              {importResult?.ambiguous ? (
+                <p>{fmt(t.import.ambiguous, importResult.ambiguous)}</p>
+              ) : null}
               <button className="text-button" type="button" onClick={handleReset}>
                 {t.import.importMore}
               </button>

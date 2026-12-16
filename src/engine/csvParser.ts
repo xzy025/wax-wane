@@ -1,9 +1,13 @@
 import Papa from 'papaparse'
 import type { ParsedTrade } from '../types'
+import { normalizeTradeDate } from './execution'
+import { feeFen, netCash, toFen } from './position'
 
 export interface CsvPreview {
   headers: string[]
   rows: string[][]
+  /** Complete import input, separate from the bounded preview. */
+  allRows?: string[][]
   totalRows: number
 }
 
@@ -18,6 +22,7 @@ export interface ColumnMapping {
   commission: string
   stampTax: string
   transferFee: string
+  otherFee?: string
   netAmount: string
 }
 
@@ -32,6 +37,7 @@ const STANDARD_FIELDS: { key: keyof ColumnMapping; label: string; required: bool
   { key: 'commission', label: '手续费 / Commission', required: false },
   { key: 'stampTax', label: '印花税 / Stamp Tax', required: false },
   { key: 'transferFee', label: '过户费 / Transfer Fee', required: false },
+  { key: 'otherFee', label: '其他费 / Other Fee', required: false },
   { key: 'netAmount', label: '实收金额 / Net Amount', required: false },
 ]
 
@@ -53,6 +59,7 @@ export function parseCsvFile(file: File): Promise<CsvPreview> {
         resolve({
           headers,
           rows: dataRows.slice(0, 50),
+          allRows: dataRows,
           totalRows: dataRows.length,
         })
       },
@@ -86,7 +93,7 @@ async function parseExcelFile(file: File): Promise<CsvPreview> {
         const workbook = XLSX.read(data, {
           type: 'array',
           sheets: 0, // only the first sheet is consumed below; skip parsing the rest
-          sheetRows: MAX_EXCEL_ROWS,
+          sheetRows: MAX_EXCEL_ROWS + 1,
           cellFormula: false, // values only — don't parse formulas/HTML from untrusted files
           cellHTML: false,
         })
@@ -96,7 +103,19 @@ async function parseExcelFile(file: File): Promise<CsvPreview> {
           return
         }
         const sheet = workbook.Sheets[sheetName]
-        const jsonData = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: '' })
+        if (
+          sheet['!fullref'] ||
+          (sheet['!ref'] && XLSX.utils.decode_range(sheet['!ref']).e.r >= MAX_EXCEL_ROWS)
+        ) {
+          reject(new Error(`工作表行数超过上限 ${MAX_EXCEL_ROWS}，请拆分后再导入`))
+          return
+        }
+        const jsonData = XLSX.utils.sheet_to_json<string[]>(sheet, {
+          header: 1,
+          defval: '',
+          raw: false,
+          dateNF: 'yyyy-mm-dd',
+        })
         const allRows = jsonData.map((row) => row.map((cell) => String(cell)))
         const nonEmpty = allRows.filter((row) => row.some((cell) => cell.trim() !== ''))
         if (nonEmpty.length === 0) {
@@ -108,6 +127,7 @@ async function parseExcelFile(file: File): Promise<CsvPreview> {
         resolve({
           headers,
           rows: dataRows.slice(0, 50),
+          allRows: dataRows,
           totalRows: dataRows.length,
         })
       } catch (err) {
@@ -127,19 +147,16 @@ export function parseFile(file: File): Promise<CsvPreview> {
   return parseCsvFile(file)
 }
 
-function normalizeSide(value: string): 'buy' | 'sell' {
+function normalizeSide(value: string): 'buy' | 'sell' | null {
   const v = value.trim().toLowerCase()
   if (v === 'buy' || v === 'b' || v === '买入' || v === '证券买入') return 'buy'
   if (v === 'sell' || v === 's' || v === '卖出' || v === '证券卖出') return 'sell'
-  // Log warning for unknown values instead of silently defaulting
-  console.warn(`[csvParser] Unknown side value: "${value}", defaulting to "buy"`)
-  return 'buy'
+  return null
 }
 
 function parseNumber(value: string): number {
   const cleaned = value.replace(/[,，\s]/g, '')
-  const num = parseFloat(cleaned)
-  return isNaN(num) ? 0 : num
+  return cleaned === '' || /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(cleaned) ? Number(cleaned) : NaN
 }
 
 export function mapAndValidate(
@@ -152,16 +169,19 @@ export function mapAndValidate(
   const headerIndex = new Map<string, number>()
   preview.headers.forEach((h, i) => headerIndex.set(h.trim(), i))
 
-  for (let i = 0; i < preview.rows.length; i++) {
-    const row = preview.rows[i]
+  const rows = preview.allRows ?? preview.rows
+  if (rows.length !== preview.totalRows)
+    return { trades, errors: ['缺少完整成交数据，请重新选择文件'] }
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
     const rowNum = i + 2
 
     const getVal = (field: string): string => {
-      const idx = headerIndex.get(field)
+      const idx = headerIndex.get(field.trim())
       return idx !== undefined ? (row[idx]?.trim() ?? '') : ''
     }
 
-    const tradeDate = getVal(mapping.tradeDate)
+    const tradeDate = normalizeTradeDate(getVal(mapping.tradeDate))
     const stockCode = getVal(mapping.stockCode)
     const sideRaw = getVal(mapping.side)
     const quantityRaw = getVal(mapping.quantity)
@@ -169,7 +189,7 @@ export function mapAndValidate(
 
     // Validate required fields
     if (!tradeDate) {
-      errors.push(`行 ${rowNum}: 缺少成交日期`)
+      errors.push(`行 ${rowNum}: 缺少成交日期或日期无效`)
       continue
     }
     if (!stockCode || !/^\d{6}$/.test(stockCode.replace(/\s/g, ''))) {
@@ -183,22 +203,38 @@ export function mapAndValidate(
 
     const quantity = parseNumber(quantityRaw)
     const price = parseNumber(priceRaw)
-    if (quantity <= 0) {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) {
       errors.push(`行 ${rowNum}: 数量无效 (${quantityRaw})`)
       continue
     }
-    if (price <= 0) {
+    if (!Number.isFinite(price) || price <= 0) {
       errors.push(`行 ${rowNum}: 价格无效 (${priceRaw})`)
       continue
     }
 
     const side = normalizeSide(sideRaw)
-    const grossAmount = parseNumber(getVal(mapping.grossAmount)) || quantity * price
+    if (!side) {
+      errors.push(`行 ${rowNum}: 买卖方向无效`)
+      continue
+    }
+    const grossRaw = getVal(mapping.grossAmount)
+    const grossAmount = (grossRaw ? toFen(parseNumber(grossRaw)) : toFen(price, quantity)) / 100
     const commission = parseNumber(getVal(mapping.commission))
     const stampTax = parseNumber(getVal(mapping.stampTax))
     const transferFee = parseNumber(getVal(mapping.transferFee))
-    const netAmount =
-      parseNumber(getVal(mapping.netAmount)) || grossAmount - commission - stampTax - transferFee
+    const otherFee = parseNumber(getVal(mapping.otherFee ?? ''))
+    const fees = feeFen({ commission, stampTax, transferFee, otherFee })
+    const netRaw = getVal(mapping.netAmount)
+    const netAmount = netRaw ? parseNumber(netRaw) : netCash(side, grossAmount, fees)
+    if (
+      grossAmount <= 0 ||
+      !Number.isFinite(grossAmount) ||
+      !Number.isFinite(netAmount) ||
+      [commission, stampTax, transferFee, otherFee].some((fee) => !Number.isFinite(fee) || fee < 0)
+    ) {
+      errors.push(`行 ${rowNum}: 成交金额或费用无效`)
+      continue
+    }
 
     const raw: Record<string, string> = {}
     preview.headers.forEach((h, idx) => {
@@ -216,7 +252,7 @@ export function mapAndValidate(
       commission,
       stampTax,
       transferFee,
-      otherFee: 0,
+      otherFee,
       netAmount,
       raw,
       validationStatus: 'valid',
