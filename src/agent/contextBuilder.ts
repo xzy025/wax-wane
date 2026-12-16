@@ -34,7 +34,7 @@ export function serializeAnalytics(groups: TradeGroup[]): string {
   const totalPnl = computeTotalPnl(closed)
   const winRate = computeWinRate(closed)
   const payoff = computePayoff(closed)
-  const totalFees = computeTotalFees(groups)
+  const totalFees = computeTotalFees(closed)
 
   const mistakeMap = new Map<string, number>()
   for (const g of closed) {
@@ -50,9 +50,9 @@ export function serializeAnalytics(groups: TradeGroup[]): string {
     `Total trade groups: ${groups.length} (${closed.length} closed, ${groups.length - closed.length} open)`,
   )
   lines.push(`Win/Loss: ${winners.length}/${losers.length} (Win rate: ${winRate.toFixed(1)}%)`)
-  lines.push(`Total P&L: ${totalPnl >= 0 ? '+' : ''}${Math.round(totalPnl)} CNY`)
+  lines.push(`Total P&L: ${totalPnl >= 0 ? '+' : ''}${totalPnl} CNY`)
   lines.push(`Payoff ratio: ${payoff.toFixed(2)}`)
-  lines.push(`Total fees: ${Math.round(totalFees)} CNY`)
+  lines.push(`Total fees: ${totalFees} CNY`)
 
   if (topMistakes.length > 0) {
     lines.push(``)

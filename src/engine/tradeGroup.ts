@@ -1,119 +1,81 @@
-import type { ParsedTrade, TradeGroup, TradeStatus } from '../types'
+import type { ParsedTrade, TradeGroup } from '../types'
+import { replayTrades, type AppliedFill } from './position'
 
-export function buildTradeGroups(trades: readonly ParsedTrade[]): TradeGroup[] {
-  if (trades.length === 0) return []
+interface Cycle {
+  opening: ParsedTrade
+  closed: string | null
+  id: string
+  anchors: string[]
+  pnlFen: number
+  investedFen: number
+  feesFen: number
+  turnoverFen: number
+}
 
-  const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate))
-
-  const stockPositions = new Map<string, number>()
-  const activeGroupId = new Map<string, string>()
-
-  interface GroupData {
-    id: string
-    stockCode: string
-    stockName: string
-    opened: string
-    closed: string | null
-    buyCount: number
-    sellCount: number
-    totalBuyAmount: number
-    totalSellAmount: number
-    totalFee: number
-    realizedPnl: number
-    totalBuyQuantity: number
-  }
-
-  const groups: GroupData[] = []
-  let groupCounter = 0
-
-  for (const trade of sorted) {
-    const currentPos = stockPositions.get(trade.stockCode) ?? 0
-    const fees = trade.commission + trade.stampTax + trade.transferFee + trade.otherFee
-
+export function groupsFromFills(fills: readonly AppliedFill[]): TradeGroup[] {
+  const cycles: Cycle[] = []
+  const active = new Map<string, Cycle>()
+  const ordinals = new Map<string, number>()
+  for (const { trade, positionKey, remaining, grossFen, feesFen, pnlFen } of fills) {
+    let cycle = active.get(positionKey)
+    if (!cycle) {
+      // Persisted rows use opaque opening IDs; raw, unpersisted inputs get a
+      // deterministic per-stock/day fallback, never the global list index.
+      const day = trade.stockCode + '-' + trade.tradeDate
+      const ordinal = (ordinals.get(day) ?? 0) + 1
+      ordinals.set(day, ordinal)
+      cycle = {
+        opening: trade,
+        closed: null,
+        id: 'tg-' + (trade.ledgerId ?? day + '-' + ordinal),
+        anchors: [],
+        pnlFen: 0,
+        investedFen: 0,
+        feesFen: 0,
+        turnoverFen: 0,
+      }
+      cycles.push(cycle)
+      active.set(positionKey, cycle)
+    }
     if (trade.side === 'buy') {
-      const newPos = currentPos + trade.quantity
-
-      if (currentPos === 0) {
-        groupCounter++
-        const newGroup: GroupData = {
-          id: `tg-${String(groupCounter).padStart(3, '0')}`,
-          stockCode: trade.stockCode,
-          stockName: trade.stockName,
-          opened: trade.tradeDate,
-          closed: null,
-          buyCount: 0,
-          sellCount: 0,
-          totalBuyAmount: 0,
-          totalSellAmount: 0,
-          totalFee: 0,
-          realizedPnl: 0,
-          totalBuyQuantity: 0,
-        }
-        groups.push(newGroup)
-        activeGroupId.set(trade.stockCode, newGroup.id)
-      }
-
-      const groupId = activeGroupId.get(trade.stockCode)
-      if (groupId === undefined) continue
-      const group = groups.find((g) => g.id === groupId)
-      if (!group) continue
-      group.buyCount++
-      group.totalBuyAmount += trade.grossAmount
-      group.totalBuyQuantity += trade.quantity
-      group.totalFee += fees
-
-      stockPositions.set(trade.stockCode, newPos)
-    } else {
-      const newPos = Math.max(0, currentPos - trade.quantity)
-
-      const groupId = activeGroupId.get(trade.stockCode)
-      const group = groups.find((g) => g.id === groupId)
-      if (group) {
-        const avgCost =
-          group.totalBuyQuantity > 0 ? group.totalBuyAmount / group.totalBuyQuantity : 0
-        const costRemoved = avgCost * trade.quantity
-        const sellProceeds = trade.grossAmount - fees
-        const pnlDelta = sellProceeds - costRemoved
-
-        group.sellCount++
-        group.totalSellAmount += trade.grossAmount
-        group.totalFee += fees
-        group.realizedPnl += pnlDelta
-
-        if (newPos === 0) {
-          group.closed = trade.tradeDate
-          activeGroupId.delete(trade.stockCode)
-        }
-      }
-
-      stockPositions.set(trade.stockCode, newPos)
+      cycle.investedFen += grossFen + feesFen
+      if (trade.reviewGroupId) cycle.anchors.push(trade.reviewGroupId)
+    }
+    cycle.pnlFen += pnlFen
+    cycle.feesFen += feesFen
+    cycle.turnoverFen += grossFen
+    if (remaining === 0) {
+      cycle.closed = trade.tradeDate
+      active.delete(positionKey)
     }
   }
 
-  return groups.map((g) => {
-    const holdingDays = g.closed
-      ? Math.max(
-          1,
-          Math.ceil((new Date(g.closed).getTime() - new Date(g.opened).getTime()) / 86400000),
-        )
-      : Math.max(1, Math.ceil((Date.now() - new Date(g.opened).getTime()) / 86400000))
-
-    const investedAmount = g.totalBuyAmount || 1
-    const returnRate = (g.realizedPnl / investedAmount) * 100
-
+  return cycles.map((cycle) => {
+    const { opening, closed, anchors } = cycle
+    const end = closed ? Date.parse(closed) : Date.now()
+    // A backfill can merge cycles. Do not silently assign either old review
+    // to a merged cycle; retain both originals for a later correction.
+    const id =
+      anchors.length === 1 ? anchors[0] : anchors.length > 1 ? 'merged-' + cycle.id : cycle.id
     return {
-      id: g.id,
-      code: g.stockCode,
-      name: g.stockName,
-      opened: g.opened,
-      closed: g.closed,
-      pnl: Math.round(g.realizedPnl * 100) / 100,
-      returnRate: Math.round(returnRate * 10) / 10,
-      days: holdingDays,
-      totalFee: Math.round(g.totalFee * 100) / 100,
-      strategy: '' as const,
+      id,
+      openTradeId: opening.ledgerId,
+      code: opening.stockCode,
+      name: opening.stockName,
+      opened: opening.tradeDate,
+      closed,
+      pnl: cycle.pnlFen / 100,
+      returnRate: Math.round((cycle.pnlFen / cycle.investedFen) * 1000) / 10,
+      days: Math.max(1, Math.ceil((end - Date.parse(opening.tradeDate)) / 86400000)),
+      totalFee: cycle.feesFen / 100,
+      turnover: cycle.turnoverFen / 100,
+      strategy: '',
       mistakes: [],
-      status: 'Not reviewed' as TradeStatus,
+      status: 'Not reviewed',
     }
   })
+}
+
+export function buildTradeGroups(trades: readonly ParsedTrade[]): TradeGroup[] {
+  return groupsFromFills(replayTrades(trades).fills)
 }

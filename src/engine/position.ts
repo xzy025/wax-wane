@@ -1,4 +1,5 @@
 import type { ParsedTrade } from '../types'
+import { execution, normalizeTradeDate } from './execution'
 
 export interface PositionState {
   quantity: number
@@ -8,90 +9,149 @@ export interface PositionState {
   totalFees: number
 }
 
-function createEmptyPosition(): PositionState {
-  return { quantity: 0, avgCost: 0, costBasis: 0, realizedPnl: 0, totalFees: 0 }
+export interface AppliedFill {
+  trade: ParsedTrade
+  positionKey: string
+  remaining: number
+  grossFen: number
+  feesFen: number
+  costDeltaFen: number
+  pnlFen: number
 }
 
-export function validateTrades(
-  trades: readonly ParsedTrade[],
-  existingPositions?: ReadonlyMap<string, number>,
-): ParsedTrade[] {
-  const positions = new Map<string, number>(existingPositions ?? [])
-  const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate))
+/**
+ * Multiply the decimal quote by integral units before rounding half-up.
+ * Binary 10.075 * 100 is just below 1007.5; adding EPSILON does not fix it.
+ */
+export function toFen(amount: number, units = 1): number {
+  if (!Number.isFinite(amount) || !Number.isSafeInteger(units)) return NaN
+  if (Number.isSafeInteger(amount * 100)) return amount * 100 * units
+  const [decimal, exponent = '0'] = Math.abs(amount).toString().split('e')
+  const [whole, fraction = ''] = decimal.split('.')
+  const shift = Number(exponent) + 2 - fraction.length
+  const scale = 10n ** BigInt(Math.abs(shift))
+  const digits = BigInt(whole + fraction) * BigInt(units)
+  const fen = shift < 0 ? (digits + scale / 2n) / scale : digits * scale
+  return Math.sign(amount) * Number(fen)
+}
 
-  return sorted.map((trade) => {
-    const currentPos = positions.get(trade.stockCode) ?? 0
+export function feeFen(
+  t: Pick<ParsedTrade, 'commission' | 'stampTax' | 'transferFee' | 'otherFee'>,
+) {
+  return toFen(t.commission) + toFen(t.stampTax) + toFen(t.transferFee) + toFen(t.otherFee)
+}
 
-    if (trade.side === 'buy') {
-      positions.set(trade.stockCode, currentPos + trade.quantity)
-      return { ...trade, validationStatus: 'valid' as const, validationMessage: undefined }
+export function netCash(side: ParsedTrade['side'], gross: number, feesFen: number) {
+  return (toFen(gross) + (side === 'buy' ? feesFen : -feesFen)) / 100
+}
+
+/**
+ * One chronological moving-cost replay for validation, holdings and groups.
+ * Round released cost to fen on partial sales; release every remaining fen at
+ * flat. Account/stock inventories never borrow from one another. Equal times
+ * retain statement order. A full revalidation can recover an earlier oversell
+ * after a backfill; read-only projections never resurrect quarantined rows.
+ */
+export function replayTrades(trades: readonly ParsedTrade[], revalidate = false) {
+  const books = new Map<string, { quantity: number; costFen: number }>()
+  const fills: AppliedFill[] = []
+  const sorted = trades
+    .map((trade) => ({ trade, ...execution(trade) }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
+
+  const validated = sorted.map(({ trade, date, positionKey }) => {
+    if (!revalidate && trade.validationStatus === 'error') return trade
+    const book = books.get(positionKey) ?? { quantity: 0, costFen: 0 }
+    const grossFen = toFen(trade.grossAmount)
+    const feesFen = feeFen(trade)
+    const buy = trade.side === 'buy'
+    let error: string | undefined
+    if (
+      !normalizeTradeDate(date) ||
+      !trade.stockCode ||
+      (revalidate && !/^\d{6}$/.test(trade.stockCode)) ||
+      (!buy && trade.side !== 'sell') ||
+      !Number.isSafeInteger(trade.quantity) ||
+      trade.quantity <= 0 ||
+      !Number.isFinite(trade.price) ||
+      trade.price <= 0 ||
+      !Number.isSafeInteger(grossFen) ||
+      grossFen <= 0 ||
+      !Number.isSafeInteger(feesFen) ||
+      (buy &&
+        (!Number.isSafeInteger(book.quantity + trade.quantity) ||
+          !Number.isSafeInteger(book.costFen + grossFen + feesFen))) ||
+      [trade.commission, trade.stampTax, trade.transferFee, trade.otherFee].some((fee) => fee < 0)
+    ) {
+      error = '证券代码、成交日期、方向、数量、价格或费用无效'
+    } else if (!buy && trade.quantity > book.quantity) {
+      error = `卖出数量(${trade.quantity})超过可用持仓(${book.quantity})`
     }
+    if (error) return { ...trade, validationStatus: 'error' as const, validationMessage: error }
 
-    // sell
-    if (trade.quantity > currentPos) {
-      return {
-        ...trade,
-        validationStatus: 'error' as const,
-        validationMessage: `卖出数量(${trade.quantity})超过可用持仓(${currentPos})`,
-      }
+    const priorCostFen = book.costFen
+    let pnlFen = 0
+    if (buy) {
+      book.costFen += grossFen + feesFen
+      book.quantity += trade.quantity
+    } else {
+      const released =
+        book.quantity === trade.quantity
+          ? book.costFen
+          : Number(
+              (BigInt(book.costFen) * BigInt(trade.quantity) + BigInt(book.quantity) / 2n) /
+                BigInt(book.quantity),
+            )
+      book.costFen -= released
+      book.quantity -= trade.quantity
+      pnlFen = grossFen - feesFen - released
     }
-    positions.set(trade.stockCode, currentPos - trade.quantity)
-    return { ...trade, validationStatus: 'valid' as const, validationMessage: undefined }
+    books.set(positionKey, book)
+    const row = {
+      ...trade,
+      tradeDate: date,
+      validationStatus: 'valid' as const,
+      validationMessage: undefined,
+    }
+    fills.push({
+      trade: row,
+      positionKey,
+      remaining: book.quantity,
+      grossFen,
+      feesFen,
+      pnlFen,
+      costDeltaFen: book.costFen - priorCostFen,
+    })
+    return row
   })
+  return { trades: validated, fills }
+}
+
+export function validateTrades(trades: readonly ParsedTrade[]): ParsedTrade[] {
+  return replayTrades(trades, true).trades
 }
 
 export function getPositionQuantities(trades: readonly ParsedTrade[]): Map<string, number> {
-  const positions = new Map<string, number>()
-  const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate))
-  for (const trade of sorted) {
-    const pos = positions.get(trade.stockCode) ?? 0
-    positions.set(
-      trade.stockCode,
-      trade.side === 'buy' ? pos + trade.quantity : pos - trade.quantity,
-    )
-  }
-  return positions
+  return new Map([...reconstructPositions(trades)].map(([code, pos]) => [code, pos.quantity]))
 }
 
 export function reconstructPositions(trades: readonly ParsedTrade[]): Map<string, PositionState> {
   const positions = new Map<string, PositionState>()
-
-  const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate))
-
-  for (const trade of sorted) {
-    const pos = positions.get(trade.stockCode) ?? createEmptyPosition()
-
-    const fees = trade.commission + trade.stampTax + trade.transferFee + trade.otherFee
-
-    if (trade.side === 'buy') {
-      const newQuantity = pos.quantity + trade.quantity
-      const newCostBasis = pos.costBasis + trade.grossAmount + fees
-      const newAvgCost = newQuantity > 0 ? newCostBasis / newQuantity : 0
-
-      positions.set(trade.stockCode, {
-        quantity: newQuantity,
-        avgCost: newAvgCost,
-        costBasis: newCostBasis,
-        realizedPnl: pos.realizedPnl,
-        totalFees: pos.totalFees + fees,
-      })
-    } else {
-      // sell
-      const costRemoved = pos.avgCost * trade.quantity
-      const sellProceeds = trade.grossAmount - fees
-      const realizedPnlDelta = sellProceeds - costRemoved
-      const newQuantity = pos.quantity - trade.quantity
-      const newCostBasis = newQuantity > 0 ? pos.avgCost * newQuantity : 0
-
-      positions.set(trade.stockCode, {
-        quantity: newQuantity,
-        avgCost: newQuantity > 0 ? pos.avgCost : 0,
-        costBasis: newCostBasis,
-        realizedPnl: pos.realizedPnl + realizedPnlDelta,
-        totalFees: pos.totalFees + fees,
-      })
+  for (const { trade, costDeltaFen, feesFen, pnlFen } of replayTrades(trades).fills) {
+    const pos = positions.get(trade.stockCode) ?? {
+      quantity: 0,
+      avgCost: 0,
+      costBasis: 0,
+      realizedPnl: 0,
+      totalFees: 0,
     }
+    const buy = trade.side === 'buy'
+    pos.quantity += buy ? trade.quantity : -trade.quantity
+    pos.costBasis = (toFen(pos.costBasis) + costDeltaFen) / 100
+    pos.avgCost = pos.quantity ? pos.costBasis / pos.quantity : 0
+    pos.realizedPnl = (toFen(pos.realizedPnl) + pnlFen) / 100
+    pos.totalFees = (toFen(pos.totalFees) + feesFen) / 100
+    positions.set(trade.stockCode, pos)
   }
-
   return positions
 }

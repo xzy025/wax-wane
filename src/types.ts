@@ -28,6 +28,10 @@ export type TradeStrategy = '' | 'Pullback' | 'Index beta' | 'Breakout' | 'Rever
  * ```
  */
 export interface TradeGroup {
+  /** Opening execution, independent of array index and date-range filters. */
+  readonly openTradeId?: string
+  /** Sum of gross purchase and sale amounts, excluding fees. */
+  readonly turnover?: number
   readonly id: string
   readonly code: string
   readonly name: string
@@ -383,6 +387,9 @@ export interface Translation {
     doneTitle: string
     doneCount: string
     doneWarnings: string
+    storageWarning: string
+    doneSkipped: string
+    ambiguous: string
     importMore: string
     columnMappingTitle: string
     columnMappingDesc: string
@@ -1502,6 +1509,11 @@ export interface ReviewNote {
 }
 
 export interface ParsedTrade {
+  /** Persisted once. Neither row identity nor import identity changes on a manual edit. */
+  readonly ledgerId?: string
+  readonly importKey?: string
+  /** A migrated review stays attached to its opening fill even if a cycle temporarily disappears. */
+  readonly reviewGroupId?: string
   readonly tradeDate: string
   readonly stockCode: string
   readonly stockName: string

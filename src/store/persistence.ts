@@ -54,13 +54,13 @@ function putJson(path: string, body: unknown): Promise<unknown> {
 // ── Mappers: frontend camelCase → backend snake_case ───────────
 
 /**
- * ParsedTrade has no id (it's a parsed row, not a stored entity), so we mint one
- * per sync. import_batch_id is left null to avoid foreign-key ordering issues —
+ * Reuse persisted execution IDs across sync attempts. import_batch_id is left
+ * null to avoid foreign-key ordering issues —
  * trades are dispatched before their import batch.
  */
 export function tradeToDb(trade: ParsedTrade): Record<string, unknown> {
   return {
-    id: crypto.randomUUID(),
+    id: trade.ledgerId ?? crypto.randomUUID(),
     trade_date: trade.tradeDate,
     stock_code: trade.stockCode,
     stock_name: trade.stockName,

@@ -11,7 +11,7 @@ import {
 } from 'recharts'
 import { formatMoney, getDateRange, isInDateRange } from '../utils'
 import { fmt } from '../i18n'
-import { computeWinRate, computePayoff, computeTotalFees, computeTotalPnl } from '../utils/metrics'
+import { computeWinRate, computePayoff, computeTotalFees, computeTotalPnl, computeFeeRatio, computeConsecutiveLosses } from '../utils/metrics'
 import { metricCards } from '../data/mock'
 import { useAppState } from '../store'
 import AlertItem from '../components/AlertItem'
@@ -29,14 +29,15 @@ export default function Dashboard({ t, range }: DashboardProps) {
   const filteredGroups = tradeGroups.filter((g) => {
     if (!range) return true
     const { start, end } = getDateRange(range)
-    return isInDateRange(g.opened, start, end)
+    return isInDateRange(g.closed ?? g.opened, start, end)
   })
 
   const closedGroups = filteredGroups.filter((g) => g.closed)
   const totalPnl = computeTotalPnl(closedGroups)
   const winRate = computeWinRate(closedGroups)
   const payoff = computePayoff(closedGroups)
-  const totalFees = computeTotalFees(filteredGroups)
+  const totalFees = computeTotalFees(closedGroups)
+  const feeRatio = computeFeeRatio(closedGroups)
 
   const equityCurveData = useMemo(() => {
     const sorted = [...closedGroups].sort((a, b) => (a.closed ?? '').localeCompare(b.closed ?? ''))
@@ -84,12 +85,7 @@ export default function Dashboard({ t, range }: DashboardProps) {
     }
 
     // 费用拖累 - high fee ratio
-    const totalGrossAmount = filteredGroups.reduce(
-      (s, g) => s + Math.abs(g.pnl) + (g.totalFee ?? 0),
-      0,
-    )
-    const feeRatio = totalGrossAmount > 0 ? (totalFees / totalGrossAmount) * 100 : 0
-    if (feeRatio > 0.5) {
+    if (feeRatio !== null && feeRatio > 0.5) {
       result.push({
         tone: 'warning',
         title: t.dashboard.alertFeeDrag.title,
@@ -98,16 +94,7 @@ export default function Dashboard({ t, range }: DashboardProps) {
     }
 
     // 连续亏损 - consecutive losing closed groups
-    let maxConsecutiveLoss = 0
-    let currentStreak = 0
-    for (const g of closedGroups) {
-      if (g.pnl < 0) {
-        currentStreak++
-        maxConsecutiveLoss = Math.max(maxConsecutiveLoss, currentStreak)
-      } else {
-        currentStreak = 0
-      }
-    }
+    const maxConsecutiveLoss = computeConsecutiveLosses(closedGroups)
     if (maxConsecutiveLoss >= 3) {
       result.push({
         tone: 'danger',
@@ -126,27 +113,18 @@ export default function Dashboard({ t, range }: DashboardProps) {
     }
 
     return result
-  }, [filteredGroups, closedGroups, totalFees, t.dashboard])
-
-  // 计算收益率百分比（基于总成本）
-  const totalCost = closedGroups.reduce((sum, g) => {
-    const avgCost = g.pnl / (g.returnRate / 100)
-    return sum + Math.abs(avgCost)
-  }, 0)
-  const returnPercent = totalCost > 0 ? ((totalPnl / totalCost) * 100).toFixed(1) : '0.0'
+  }, [filteredGroups, closedGroups, feeRatio, t.dashboard])
 
   const computedMetrics = [
     {
       key: 'realizedPnl',
-      value: formatMoney(totalPnl),
-      positive: totalPnl > 0,
+      value: formatMoney(totalPnl, { withSign: true }),
       tone: totalPnl >= 0 ? 'positive' : 'neutral',
-      delta: `${totalPnl >= 0 ? '+' : ''}${returnPercent}%`,
-      deltaPositive: totalPnl >= 0,
     },
     {
       key: 'winRate',
       value: `${winRate.toFixed(1)}%`,
+      delta: fmt(t.metrics.winRate[1], closedGroups.length),
       tone: 'neutral',
     },
     {
@@ -157,6 +135,7 @@ export default function Dashboard({ t, range }: DashboardProps) {
     {
       key: 'fees',
       value: formatMoney(totalFees),
+      delta: feeRatio === null ? '—' : fmt(t.metrics.fees[1], feeRatio.toFixed(2)),
       tone: 'warning',
     },
   ]
@@ -169,15 +148,12 @@ export default function Dashboard({ t, range }: DashboardProps) {
           const Icon = mockCard?.icon ?? CurrencyCircleDollar
           const [label, defaultDelta] = t.metrics[metric.key]
           const delta = metric.delta ?? defaultDelta
-          const deltaClass = metric.deltaPositive !== undefined
-            ? (metric.deltaPositive ? 'positive-text' : 'negative-text')
-            : ''
           return (
             <article className={`metric-card ${metric.tone}`} key={metric.key}>
               <div>
                 <span>{label}</span>
-                <strong>{metric.positive ? `+${metric.value}` : metric.value}</strong>
-                <small className={deltaClass}>{delta}</small>
+                <strong>{metric.value}</strong>
+                <small>{delta}</small>
               </div>
               <Icon size={24} aria-hidden="true" />
             </article>

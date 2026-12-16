@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Calendar, Copy, Check, TrendUp, TrendDown, ChartBar, Warning } from 'phosphor-react'
+import { Calendar, Copy, Check, TrendUp, ChartBar } from 'phosphor-react'
 import {
   BarChart,
   Bar,
@@ -48,7 +48,7 @@ export default function AnalyticsView({ t }: AnalyticsViewProps) {
       .map(([name, { count, pnl }]) => ({
         name: translateMap(t.mistakes, name),
         count,
-        pnl: Math.round(pnl),
+        pnl: Math.round(pnl * 100) / 100,
       }))
       .sort((a, b) => b.count - a.count)
   }, [closedGroups, t.mistakes])
@@ -123,8 +123,8 @@ export default function AnalyticsView({ t }: AnalyticsViewProps) {
     const losers = periodGroups.filter((g) => g.pnl < 0)
     const winRate = computeWinRate(periodGroups)
 
-    const topWinners = [...periodGroups].sort((a, b) => b.pnl - a.pnl).slice(0, 3)
-    const topLosers = [...periodGroups].sort((a, b) => a.pnl - b.pnl).slice(0, 3)
+    const topWinners = [...winners].sort((a, b) => b.pnl - a.pnl).slice(0, 3)
+    const topLosers = [...losers].sort((a, b) => a.pnl - b.pnl).slice(0, 3)
 
     const mistakeMap = new Map<string, number>()
     for (const g of periodGroups) {
@@ -251,54 +251,6 @@ export default function AnalyticsView({ t }: AnalyticsViewProps) {
         </div>
         {closedGroups.length > 0 ? (
           <div className="quant-metrics-grid">
-            <div className="quant-metric">
-              <div className="quant-metric-icon" style={{ color: 'var(--green)' }}>
-                <TrendUp size={16} />
-              </div>
-              <div>
-                <div className="quant-metric-label">{t.analytics.quant.sharpe}</div>
-                <div className="quant-metric-value">{quantMetrics.sharpeRatio.toFixed(2)}</div>
-                <div className="quant-metric-hint">
-                  {quantMetrics.sharpeRatio > 1
-                    ? t.analytics.quant.gradeExcellent
-                    : quantMetrics.sharpeRatio > 0.5
-                      ? t.analytics.quant.gradeGood
-                      : t.analytics.quant.gradeLow}
-                </div>
-              </div>
-            </div>
-            <div className="quant-metric">
-              <div className="quant-metric-icon" style={{ color: 'var(--red)' }}>
-                <Warning size={16} />
-              </div>
-              <div>
-                <div className="quant-metric-label">{t.analytics.quant.maxDrawdown}</div>
-                <div className="quant-metric-value">{quantMetrics.maxDrawdownPercent.toFixed(1)}%</div>
-                <div className="quant-metric-hint">
-                  {quantMetrics.maxDrawdownPercent < 10
-                    ? t.analytics.quant.ddGood
-                    : quantMetrics.maxDrawdownPercent < 20
-                      ? t.analytics.quant.ddMedium
-                      : t.analytics.quant.ddHigh}
-                </div>
-              </div>
-            </div>
-            <div className="quant-metric">
-              <div className="quant-metric-icon" style={{ color: 'var(--cyan)' }}>
-                <TrendDown size={16} />
-              </div>
-              <div>
-                <div className="quant-metric-label">{t.analytics.quant.annualized}</div>
-                <div className="quant-metric-value">{quantMetrics.annualizedReturn.toFixed(1)}%</div>
-                <div className="quant-metric-hint">
-                  {quantMetrics.annualizedReturn > 20
-                    ? t.analytics.quant.annHigh
-                    : quantMetrics.annualizedReturn > 0
-                      ? t.analytics.quant.annPositive
-                      : t.analytics.quant.annNegative}
-                </div>
-              </div>
-            </div>
             <div className="quant-metric">
               <div className="quant-metric-icon" style={{ color: 'var(--orange)' }}>
                 <ChartBar size={16} />
