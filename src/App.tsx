@@ -25,7 +25,8 @@ import { useGraphSync } from './hooks/useGraphSync'
 import SegmentedControl from './components/SegmentedControl'
 import { getLastTradingDay } from './components/MarketDatePicker'
 import ErrorBoundary from './components/ErrorBoundary'
-import { clearAllDays } from './utils/marketHistory'
+import { invalidateLiveBanners } from './utils/marketHistory'
+import { fetchWithTimeout } from './utils/fetchWithTimeout'
 import Dashboard from './views/Dashboard'
 import ImportView from './views/ImportView'
 import LedgerView from './views/LedgerView'
@@ -178,12 +179,10 @@ function AppLayout() {
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
                 onRefresh={async () => {
-                  // Drop local cache + all server caches, then remount the data modules.
-                  clearAllDays()
-                  try {
-                    await fetch('/api/refresh', { method: 'POST' })
-                  } catch {
-                    // Server may be down; modules expose their own error state.
+                  // History is read-only. A refresh only re-reads that archive.
+                  if (selectedDate === getLastTradingDay()) {
+                    await fetchWithTimeout('/api/refresh', 10_000, { method: 'POST' }).catch(() => {})
+                    invalidateLiveBanners(selectedDate)
                   }
                   setRefreshKey((k) => k + 1)
                 }}

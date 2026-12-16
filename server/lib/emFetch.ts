@@ -5,6 +5,7 @@
 // 大批量任务仍应错峰，历史数据优先离线复用。非东财请求直通。
 // 连续连接重置、断开和超时视作风控，进入冷却后不再重试、也不再换东财镜像。
 
+import { setTimeout as delay } from 'node:timers/promises'
 import { fetchWithProxy } from './llm'
 import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
 import { createFileEmGate, createMemoryEmGate, type EmSharedGate } from './emSharedGate'
@@ -82,13 +83,13 @@ export class EmCooldownError extends Error {
 export interface EmFetchInit extends RequestInit {
   /** 'no-store' 绕过本地响应缓存和同键合并，仍参与限流/冷却。 */
   cache?: EmRequestCache
-  /** 单次请求超时,从真正发出请求时起算(非入队时)。 */
+  /** 单次请求超时,从真正发出请求时起算(非入队时)。需限制含排队和退避的总时长时传 signal。 */
   timeoutMs?: number
 }
 
 export interface EmFetchDeps {
   now(): number
-  sleep(ms: number): Promise<void>
+  sleep(ms: number, signal?: AbortSignal | null): Promise<void>
   random(): number
   fetchImpl: typeof fetch
   /** 默认进程内账本。导出的 emFetch 改用本机文件，让多个进程共享缺口和冷却。 */
@@ -161,7 +162,14 @@ interface ClassState {
 export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFetchDeps>) {
   const d: EmFetchDeps = {
     now: () => Date.now(),
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sleep: async (ms, signal) => {
+      try {
+        await delay(ms, undefined, { signal: signal ?? undefined })
+      } catch (error) {
+        signal?.throwIfAborted() // 保留调用方提供的中止原因
+        throw error
+      }
+    },
     random: () => Math.random(),
     fetchImpl: ((input, init) =>
       fetchWithProxy(
@@ -367,7 +375,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     let lastErr: unknown
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
-        await d.sleep(600 * 2 ** (attempt - 1) + d.random() * 200) // 0.6s 起指数退避,不占并发槽
+        await d.sleep(600 * 2 ** (attempt - 1) + d.random() * 200, signal) // 0.6s 起指数退避,不占并发槽
       }
       checkCooldown()
       await acquire(cls, signal)
@@ -380,11 +388,18 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
           cooldownUntil = Math.max(cooldownUntil, claimed.cooldownUntil)
           throw new EmCooldownError(cooldownUntil - started)
         }
-        if (claimed.start > started) await d.sleep(claimed.start - started)
+        if (claimed.start > started) {
+          await d.sleep(claimed.start - started, signal)
+          signal?.throwIfAborted()
+          checkCooldown()
+        }
         const sentAt = d.now()
+        gate.extend(sentAt + c.globalGapMs)
+        // 共享预约不是发包许可：等待预约或文件锁期间，其他进程可能已收到 429。
+        checkCooldown()
+        signal?.throwIfAborted()
         state[cls].nextFreeAt = sentAt + (cls === 'quote' ? c.quoteGapMs : c.reportGapMs)
         nextGlobalAt = sentAt + c.globalGapMs
-        gate.extend(nextGlobalAt)
         const res = await d.fetchImpl(url, {
           ...rest,
           signal: withTimeout(signal, timeoutMs),
@@ -461,15 +476,18 @@ function productionGate(): EmSharedGate {
   return createFileEmGate()
 }
 
+// 健康检查也可能先于首笔行情调用，不能让初始化顺序决定是否共享限流。
+function getDefaultInstance() {
+  return defaultInstance ??= createEmFetch(undefined, { gate: productionGate() })
+}
+
 /** 所有东财 HTTP 调用的统一入口。用法:把 `fetch(url, { headers, signal: AbortSignal.timeout(X) })`
  *  换成 `emFetch(url, { headers, timeoutMs: X })`;其余 RequestInit(method/body/headers)原样透传。 */
 export function emFetch(url: string, init?: EmFetchInit): Promise<Response> {
-  defaultInstance ??= createEmFetch(undefined, { gate: productionGate() })
-  return defaultInstance.emFetch(url, init)
+  return getDefaultInstance().emFetch(url, init)
 }
 
 /** 单例节流账本快照(探针/诊断)。 */
 export function emFetchDebugState() {
-  defaultInstance ??= createEmFetch()
-  return defaultInstance.debugState()
+  return getDefaultInstance().debugState()
 }

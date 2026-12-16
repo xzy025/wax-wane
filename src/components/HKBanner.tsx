@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { getLastTradingDay } from '../utils/marketHistory'
 import { ArrowClockwise, Plus } from 'phosphor-react'
 import { useHKData } from '../hooks/useHKData'
 import { addCustomStock, removeCustomStock } from '../utils/customStocks'
@@ -28,8 +29,9 @@ function customChartUrl(code: string): string {
 }
 
 export default function HKBanner({ t, date }: HKBannerProps) {
-  const { data, loading, error, lastUpdated, refresh, refreshCustom } = useHKData(date)
+  const { data, loading, error, status, lastUpdated, refresh, refreshCustom } = useHKData(date)
   const hasData = !!data && data.indices.length > 0
+  const editable = !loading && (!date || date === getLastTradingDay())
   const [addCode, setAddCode] = useState('')
 
   const handleAdd = () => {
@@ -77,7 +79,7 @@ export default function HKBanner({ t, date }: HKBannerProps) {
               chartUrl={customChartUrl(idx.code)}
               name={idx.name || idx.code}
               isCustom={true}
-              onRemove={() => handleRemove(idx.code)}
+              onRemove={editable ? () => handleRemove(idx.code) : undefined}
               removeTitle={t.hk.removeStock}
             />
           ))}
@@ -101,7 +103,8 @@ export default function HKBanner({ t, date }: HKBannerProps) {
           </span>
         )}
         {error && hasData && <span style={{ color: 'var(--red)' }}>{t.hk.error}</span>}
-        {hasData && (
+        {status === 'stale' && hasData && <span style={{ color: 'var(--orange)' }}>{t.ashare.stale}</span>}
+        {hasData && editable && (
           <div className="ashare-meta-add">
             <input
               type="text"

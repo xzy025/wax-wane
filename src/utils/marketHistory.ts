@@ -10,6 +10,9 @@ interface DayEntry {
   sentiment?: unknown
   highs?: unknown
   timestamp: number
+  // Legacy day timestamps cannot prove when a particular module was observed.
+  savedAt?: Partial<Record<keyof SaveDayOptions, number>>
+  revalidate?: Partial<Record<keyof SaveDayOptions, boolean>>
 }
 
 type HistoryMap = Record<string, DayEntry>
@@ -131,8 +134,15 @@ export function getDay(date: string): DayEntry | null {
 
 export function saveDay(date: string, partial: SaveDayOptions) {
   const map = readHistory()
-  const existing = map[date] ?? { timestamp: Date.now() }
-  map[date] = { ...existing, ...partial, timestamp: Date.now() }
+  const timestamp = Date.now()
+  const existing = map[date]
+  const savedAt = { ...existing?.savedAt }
+  const revalidate = { ...existing?.revalidate }
+  for (const key of Object.keys(partial) as Array<keyof SaveDayOptions>) {
+    savedAt[key] = timestamp
+    delete revalidate[key]
+  }
+  map[date] = { ...existing, ...partial, timestamp, savedAt, revalidate }
   writeHistory(pruneOld(map))
 }
 
@@ -149,4 +159,15 @@ export function clearAllDays() {
   } catch {
     // ignore
   }
+}
+
+/** Match the server's lightweight banner refresh. Preserve last-good values,
+ * historical sessions and the expensive, independently refreshed highs scan. */
+export function invalidateLiveBanners(date: string) {
+  if (date !== getLastTradingDay()) return
+  const map = readHistory()
+  const entry = map[date]
+  if (!entry) return
+  entry.revalidate = { ashare: true, hk: true, us: true, hotlist: true, sentiment: true, macro: true }
+  writeHistory(map)
 }

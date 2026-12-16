@@ -42,7 +42,7 @@ export function useSentiment(date: string = getLastTradingDay()): SentimentResul
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(
-    cachedData && cachedEntry ? new Date(cachedEntry.timestamp) : null,
+    cachedData && cachedEntry?.savedAt?.sentiment != null ? new Date(cachedEntry.savedAt.sentiment) : null,
   )
   const [status, setStatus] = useState<SentimentResult['status']>(cachedData ? 'stale' : 'unavailable')
   const fetching = useRef(false)
@@ -57,12 +57,14 @@ export function useSentiment(date: string = getLastTradingDay()): SentimentResul
 
     const entry = getDay(date)
     const cached = entry?.sentiment as SentimentData | undefined
+    const savedAt = entry?.savedAt?.sentiment
+    const revalidate = isLatest && (!!entry?.revalidate?.sentiment || savedAt == null || Date.now() - savedAt >= 60_000)
     // 修复前可能存过 source=mock 的旧缓存；不再把它当市场事实使用。
-    if (cached && typeof cached.temperature !== 'undefined' && (cached as { source?: string }).source !== 'mock') {
+    if (cached && !revalidate && typeof cached.temperature !== 'undefined' && (cached as { source?: string }).source !== 'mock') {
       setCurrentData(cached)
-      setLastUpdated(entry ? new Date(entry.timestamp) : null)
+      setLastUpdated(entry?.savedAt?.sentiment != null ? new Date(entry.savedAt.sentiment) : null)
       setError(null)
-      setStatus(cached.status ?? (isLatest ? 'stale' : 'full'))
+      setStatus(cached.status ?? 'degraded')
       setLoading(false)
       return
     }
