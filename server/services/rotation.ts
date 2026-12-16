@@ -10,7 +10,8 @@
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
-import { createCache, sessionTtl, type Cache } from '../lib/cache'
+import { createMarketCache, sessionTtl, type Cache } from '../lib/cache'
+import { marketCaptureKey } from './settlementClock'
 import { todayShanghai } from '../lib/time'
 import { fetchIndexKline, fetchStockKline, type IndexKlineBar } from './ashare'
 import { toSecids } from './emQuotes'
@@ -66,6 +67,7 @@ export interface RotationDataQuality {
 }
 export interface RotationResult {
   asof: string
+  observedAt?: string
   category: RotationCategory
   longWin: number
   shortWin: number
@@ -235,17 +237,28 @@ export async function fetchBoardUniverse(category: EastmoneyRotationCategory): P
 // 板块日线 bars 长缓存(历史不可变;手动刷新时清空以纳入当日最新)。
 // 原为 closes-only,节奏表(rotationTempo)需要 volume 判放缩量 → 升级存全 bars,
 // 象限视图经 getBoardCloses 薄壳零改动;fetchIndexKline 本就返回 OHLCV,零额外上游成本。
-const barsCache = new Map<string, { bars: IndexKlineBar[]; expires: number }>()
+const barsCache = new Map<string, { phase: string; expires: number; task: Promise<IndexKlineBar[]> }>()
 const BARS_TTL = 24 * 3600_000
 
-/** 板块/指数日线全 bars(secid 如 '90.BK1036' 或 '1.000001');节奏表与象限视图共享同一取数预算。 */
+/** Shared across tempo/structure in the same phase, including concurrent requests.
+ * Late or empty responses cannot evict the post-close entry for this secid. */
 export async function getBoardBars(secid: string): Promise<IndexKlineBar[]> {
+  const phase = marketCaptureKey()
   const hit = barsCache.get(secid)
-  if (hit && hit.expires > Date.now()) return hit.bars
-  const bars = await fetchIndexKline(secid, ROTATION.KLINE_BARS)
-  // 空序列=上游失败(限流/镜像全挂),缓存它会把故障固化 24h——只缓存有效数据。
-  if (bars.length > 0) barsCache.set(secid, { bars, expires: Date.now() + BARS_TTL })
-  return bars
+  if (hit?.phase === phase && hit.expires > Date.now()) return hit.task
+  const task = fetchIndexKline(secid, ROTATION.KLINE_BARS)
+  const entry = { phase, expires: Date.now() + BARS_TTL, task }
+  barsCache.set(secid, entry)
+  try {
+    const bars = await task
+    if (bars.length === 0 || (phase.endsWith('/close') && bars.at(-1)?.date !== todayShanghai())) {
+      entry.expires = 0 // a missing close must be retryable
+    }
+    return bars
+  } catch (error) {
+    if (barsCache.get(secid) === entry) barsCache.delete(secid)
+    throw error
+  }
 }
 
 /** 有界并发。导出:rotationTempo 复用。 */
@@ -537,10 +550,13 @@ function cacheFor(category: RotationCategory, longWin: number, shortWin: number)
   const key = `${category}|${longWin}|${shortWin}`
   let c = resultCaches.get(key)
   if (!c) {
-    c = createCache<RotationResult>({
+    c = createMarketCache<RotationResult>({
       name: `Rotation:${key}`,
       ttl: sessionTtl(120_000, 30 * 60_000),
-      fetcher: () => fetchRotationFresh(category, longWin, shortWin),
+      fetcher: async () => {
+        const result = await fetchRotationFresh(category, longWin, shortWin)
+        return { ...result, observedAt: new Date().toISOString() }
+      },
       onStale: (value) => markRotationUnavailable(value),
     })
     resultCaches.set(key, c)

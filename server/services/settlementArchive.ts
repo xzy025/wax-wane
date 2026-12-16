@@ -2,10 +2,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { todayShanghai } from '../lib/time'
-import { validSettlementArchive, type ArchiveKind } from './settlementQuality'
+import { latestLadderIdentity, matchesLadderIdentity, validSettlementArchive, type ArchiveKind } from './settlementQuality'
 import type { ScreenerSnapshot } from './screenerDataContract'
 import { getStrategy } from '../strategy/loader'
-import { isTradingDayAt, shanghaiClockAt } from './tradingCalendar'
+import { activeTradingCalendar, nextConfirmedTradingDate } from './tradingCalendar'
+import { captureTime, inSettlementWindow } from './settlementClock'
 import {
   clearMarketStructureCache,
   fetchMarketStructure,
@@ -28,6 +29,7 @@ import {
   fetchLimitLadderNextDay,
   listLimitLadderArchiveDates,
   type LimitLadderAnalysis,
+  type LimitLadderNextDay,
 } from './limitLadder'
 import {
   buildPromotionReview,
@@ -38,8 +40,6 @@ import {
 import { syncDailyJournal, type DailyJournalResult } from './dailyJournal'
 import {
   SETTLEMENT_ARCHIVE_ATTEMPT_TIMEOUT_MS,
-  SETTLEMENT_ARCHIVE_DEADLINE_MINUTES,
-  SETTLEMENT_ARCHIVE_START_MINUTES,
   SETTLEMENT_ARCHIVE_STEP_TIMEOUT_MS,
   settlementDeadlineAt,
   settlementNextRetryAt,
@@ -98,7 +98,7 @@ export interface SettlementArchiveDeps {
   fetchDailyReview: () => Promise<DailyReviewData>
   fetchScreenerForward?: () => Promise<{ asof: string }>
   fetchLimitLadderAnalysis: (date: string) => Promise<LimitLadderAnalysis>
-  fetchLimitLadderNextDay: (date: string) => Promise<unknown>
+  fetchLimitLadderNextDay: (date: string) => Promise<LimitLadderNextDay>
   listLimitLadderArchiveDates: (limit: number) => string[]
   loadPromotionInputs: () => ReturnType<typeof loadPromotionInputs>
   buildPromotionReview: (inputs: ReturnType<typeof loadPromotionInputs>) => PromotionReview
@@ -132,10 +132,12 @@ function ladderArchive(date: string): boolean {
   const [year, month, day] = date.split('-')
   const root = join(LADDER_ROOT, year, month, day)
   if (!existsSync(root)) return false
-  return readdirSync(root).some((name) => {
-    if (!/^analysis-limit-ladder-v\d+(?:-r\d+)?\.json$/i.test(name)) return false
-    return readAsOf(join(root, name), date, 'ladder')
-  })
+  const latest = latestLadderIdentity(readdirSync(root))
+  if (!latest) return false
+  try {
+    const value = JSON.parse(readFileSync(join(root, latest.name), 'utf8'))
+    return matchesLadderIdentity(value, latest) && validSettlementArchive(value, date, 'ladder')
+  } catch { return false }
 }
 
 const defaultDeps: SettlementArchiveDeps = {
@@ -269,11 +271,27 @@ export function getSettledArchiveSchedulerStatus(): SettledArchiveSchedulerStatu
   return { ...status, steps: status.steps.map((step) => ({ ...step })) }
 }
 
-export function isSettledArchiveWindowAt(nowMs = Date.now()): boolean {
-  const clock = shanghaiClockAt(nowMs)
-  return isTradingDayAt(nowMs) &&
-    clock.minutes >= SETTLEMENT_ARCHIVE_START_MINUTES &&
-    clock.minutes < SETTLEMENT_ARCHIVE_DEADLINE_MINUTES
+export const isSettledArchiveWindowAt = inSettlementWindow
+
+export function hasRequiredArchives(date: string, deps: SettlementArchiveDeps): boolean {
+  return (!deps.scanScreener || deps.hasScreenerArchive(date)) && deps.hasStructureArchive(date) &&
+    deps.hasTempoArchive(date) && deps.hasReviewArchive(date) && deps.hasLadderArchive(date)
+}
+
+function confirmedOutcome(result: LimitLadderNextDay, signal: string, date: string): boolean {
+  const outcome = result?.outcome
+  if (!outcome || result.stage !== 'settled' || result.signalDate !== signal || result.tradeDate !== date ||
+      outcome.signalDate !== signal || outcome.tradeDate !== date || outcome.ruleVersion !== result.ruleVersion ||
+      !/^limit-ladder-v\d+$/.test(result.ruleVersion) || !Number.isSafeInteger(outcome.signalRevision) ||
+      Number(outcome.signalRevision) < 1 || !/^[0-9a-f]{64}$/.test(outcome.signalHash ?? '')) return false
+  const generated = captureTime(outcome.generatedAt)
+  const settled = captureTime(result.generatedAt)
+  return inSettlementWindow(generated) && todayShanghai(generated) === date && generated <= settled &&
+    settled <= Date.now() && todayShanghai(settled) === date && Array.isArray(outcome.rows) &&
+    new Set(outcome.rows.map((row) => row.code)).size === outcome.rows.length &&
+    outcome.rows.every((row) => /^\d{6}$/.test(row.code) && (row.population === 'formal' || row.population === 'wait-open')) &&
+    outcome.summary?.formal?.total === outcome.rows.filter((row) => row.population === 'formal').length &&
+    outcome.summary?.waitOpen?.total === outcome.rows.filter((row) => row.population === 'wait-open').length
 }
 
 function errorMessage(error: unknown): string {
@@ -321,6 +339,9 @@ async function runStep<T extends { asof?: string }>(
     if (result.asof !== date) {
       throw new Error(`结果 asof=${result.asof ?? '未知'} 与 ${date} 不一致`)
     }
+    if ('archiveStage' in result && (result.archiveStage === 'preview' || result.archiveStage === 'unverified')) {
+      throw new Error('仅有预览或未经核实的旧档，未取得合格的盘后数据')
+    }
     if (!hasArchive(date)) {
       throw new Error('计算完成但目标归档未生成')
     }
@@ -348,9 +369,13 @@ export async function runSettledArchivePipeline(
   deps: SettlementArchiveDeps = defaultDeps,
   options: SettlementPipelineOptions = {},
 ): Promise<SettledArchiveSchedulerStatus> {
+  const nowMs = options.nowMs ?? Date.now()
+  if (!inSettlementWindow(nowMs) || todayShanghai(nowMs) !== date) {
+    return { ...emptyStatus(), tradeDate: date, action: 'partial', completionLevel: 'core-incomplete',
+      error: '不在已确认交易日的当日盘后归档窗口，禁止调用实时来源' }
+  }
   // 选股快照 / 实盘战绩来自私有战法层 —— 在这里接上，缺失时上面两个步骤跳过。
   deps = withStrategy(deps)
-  const nowMs = options.nowMs ?? Date.now()
   const attemptCount = Math.max(1, options.attemptCount ?? 1)
   const deadlineMs = options.deadlineAt ?? settlementDeadlineAt(date)
   const stepTimeoutMs = options.stepTimeoutMs ?? SETTLEMENT_ARCHIVE_STEP_TIMEOUT_MS
@@ -379,26 +404,26 @@ export async function runSettledArchivePipeline(
   const tempoOk = tempo.status === 'completed' || tempo.status === 'skipped'
   const reviewOk = review.status === 'completed' || review.status === 'skipped'
 
-  if (screenerOk) {
+  if (screenerOk && (!deps.fetchScreenerForward || deps.hasScreenerArchive(date))) {
     steps.push(await runStep(date, 'forward', deps.hasForwardArchive, deps.fetchScreenerForward, timeoutForNextStep()))
   } else {
     steps.push({ name: 'forward', status: 'skipped', reason: '选股正式归档缺失，禁止生成错标 forward' })
   }
 
   if (ladderOk) {
-    const previous = deps.listLimitLadderArchiveDates(200)
-      .filter((item) => item < date)
-      .sort()
-      .at(-1)
+    const previous = [...new Set(deps.listLimitLadderArchiveDates(200))]
+      .filter((item) => item < date).sort().reverse()
+      .find((item) => nextConfirmedTradingDate(item) === date)
     if (previous) {
       try {
-        await runBounded('previous-outcome', () => deps.fetchLimitLadderNextDay(previous), timeoutForNextStep())
-        steps.push({ name: 'previous-outcome', status: 'completed', reason: `已尝试结算 ${previous} 的次日结果` })
+        const result = await runBounded('previous-outcome', () => deps.fetchLimitLadderNextDay(previous), timeoutForNextStep())
+        if (!confirmedOutcome(result, previous, date)) throw new Error('缺少与前一交易日信号匹配的已结算结果')
+        steps.push({ name: 'previous-outcome', status: 'completed', reason: `已核实 ${previous} 的次日结果` })
       } catch (error) {
         steps.push({ name: 'previous-outcome', status: error instanceof LadderFormalEligibilityError ? 'skipped' : 'failed', reason: errorMessage(error) })
       }
     } else {
-      steps.push({ name: 'previous-outcome', status: 'skipped', reason: '没有更早的连板分析归档' })
+      steps.push({ name: 'previous-outcome', status: 'skipped', reason: '没有可确认相邻交易日的连板归档' })
     }
 
   } else {
@@ -435,7 +460,9 @@ export async function runSettledArchivePipeline(
   }
 
   const required = [screenerOk, structureOk, tempoOk, reviewOk, ladderOk]
-  const nextAction = required.every(Boolean) ? 'completed' : 'partial'
+  const retryableGap = steps.some((step) => step.status === 'failed' &&
+    (step.name === 'previous-outcome' || step.name === 'forward'))
+  const nextAction = required.every(Boolean) && !retryableGap ? 'completed' : 'partial'
   const lastAttemptAt = new Date(nowMs).toISOString()
   const nextRetry = nextAction === 'completed'
     ? null
@@ -445,7 +472,7 @@ export async function runSettledArchivePipeline(
     lastAttemptAt,
     nextRetryAt: nextRetry === null ? null : new Date(nextRetry).toISOString(),
     action: nextAction,
-    completionLevel: nextAction !== 'completed' ? 'core-incomplete'
+    completionLevel: !required.every(Boolean) ? 'core-incomplete'
       : steps.some((step) => step.status !== 'completed' && step.reason !== '当日归档已存在') ? 'core-complete-with-gaps' : 'complete',
     steps,
     error: steps.find((step) => step.status === 'failed')?.reason ?? null,
@@ -457,14 +484,20 @@ export async function runSettledArchivePipeline(
 
 export async function runSettledArchiveSchedulerTick(nowMs = Date.now()): Promise<void> {
   const date = todayShanghai(nowMs)
-  if (!isTradingDayAt(nowMs)) return
+  const calendar = activeTradingCalendar()
+  if (calendar.isKnownDate?.(date) !== true) {
+    status = { ...emptyStatus(date), action: 'partial', completionLevel: 'core-incomplete', error: '交易日历未覆盖或存在分歧，无法确认定盘' }
+    return
+  }
+  if (!calendar.isTradingDay(date)) {
+    if (status.tradeDate !== date || status.action !== 'idle') status = emptyStatus(date)
+    return
+  }
   if (status.tradeDate !== date) {
     status = persistedStatusFor(date) ?? emptyStatus(date)
   }
   if (status.action === 'completed') {
-    const checks = [defaultDeps.hasScreenerArchive, defaultDeps.hasStructureArchive, defaultDeps.hasTempoArchive,
-      defaultDeps.hasReviewArchive, defaultDeps.hasLadderArchive]
-    if (checks.every((check) => check(date))) return
+    if (hasRequiredArchives(date, withStrategy(defaultDeps))) return
     status = { ...status, action: 'partial', completionLevel: 'core-incomplete', nextRetryAt: null, error: '归档重新验收失败' }
     persistStatusSafely(status)
   }

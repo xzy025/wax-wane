@@ -9,7 +9,10 @@ vi.mock('./exchangeLhb', () => ({
   clearExchangeLhbCache: vi.fn(),
 }))
 
-it('stops East Money traffic across report mirrors and quotes after a 429, while board fallback remains usable', async () => {
+it('stops East Money traffic across report mirrors and quotes after a 429, while board fallback remains usable', async ({ onTestFinished }) => {
+  // The 429 is synthetic: never read or leave a cooldown in the host's real shared gate.
+  vi.stubEnv('EM_SHARED_GATE', '0')
+  onTestFinished(() => { vi.unstubAllEnvs() })
   mocks.transport.mockImplementation(async () => new Response('limited', {
     status: 429,
     headers: { 'Retry-After': '60' },

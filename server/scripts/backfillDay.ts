@@ -1,11 +1,7 @@
 /**
- * 时钟垫片回填:补指定交易日的五类当日档(选股快照/市场结构/节奏表/每日复盘/实盘战绩)。
- *
- * 适用窗口:上游行情仍等于目标日定盘数据时——目标日收盘后、或次日开盘竞价(09:15)前、
- * 或周末补周五。原理:把 globalThis.Date 整体换成偏移到「目标日 15:30 上海」的子类
- * (todayShanghai 走 Date.now、shanghaiClock 走 new Date,两条取时路径都要骗过),
- * 再动态 import 各服务调用其 fetch 入口:asof=目标日、isArchiveWindow(周一~五 15:30)
- * 放行落盘、shouldGenerateNarrative(≥15:10)放行 LLM 叙事,与目标日盘后实跑等价。
+ * 实时公开归档只接受真实当日的已确认盘后时段。历史材料须用 --input-manifest
+ * 与 --output 隔离验收，绝不能把迟到的抓取时间回拨成目标日的已知时点。
+ * 原有私有面板兼容模式只在显式 --only=screener,forward 时允许时钟垫片。
  *
  * 运行:  npm --prefix server exec -- tsx scripts/backfillDay.ts 2026-07-13
  * 不支持跨交易日强制回填；历史输入须走独立隔离验收。
@@ -13,6 +9,9 @@
  * PG 快照入库 best-effort:连不上只落磁盘,事后可用 backfillScreenerSnapshots.ts 补灌。
  */
 import { config } from 'dotenv'
+import { todayShanghai } from '../lib/time'
+import { inSettlementWindow } from '../services/settlementClock'
+import { latestLadderIdentity, matchesLadderIdentity, validSettlementArchive, type ArchiveKind } from '../services/settlementQuality'
 import { getStrategy } from '../strategy/loader'
 import { existsSync, readFileSync, readdirSync } from 'fs'
 import { dirname, join } from 'path'
@@ -85,23 +84,28 @@ if (settled !== target) {
   process.exit(1)
 }
 
-// ── 时钟垫片:目标日 15:30 上海(盘后落盘窗口内、叙事闸门 15:10 后) ────────
 const RealDate = globalThis.Date
-const SHIM_OFFSET = RealDate.parse(`${target}T15:30:00+08:00`) - RealDate.now()
-class ShimDate extends RealDate {
-  constructor(...a: unknown[]) {
-    if (a.length === 0) super(RealDate.now() + SHIM_OFFSET)
-    else super(...(a as [number]))
+const live = target === todayShanghai() && inSettlementWindow()
+if (!live) {
+  if (!only || [...only].some((key) => key !== 'screener' && key !== 'forward')) {
+    console.error('[backfillDay] 实时公开归档需要已确认交易日当天 15:10–23:30；历史请使用 --input-manifest 和 --output')
+    process.exit(1)
   }
-  static now(): number {
-    return RealDate.now() + SHIM_OFFSET
-  }
+  // Compatibility only. Even an indirect public collector called by a private
+  // panel must never persist a backdated market observation.
+  process.env.WAX_BACKFILL_TARGET = target
+  const offset = RealDate.parse(target + 'T15:30:00+08:00') - RealDate.now()
+  globalThis.Date = class extends RealDate {
+    constructor(...a: unknown[]) {
+      if (a.length === 0) super(RealDate.now() + offset)
+      else super(...(a as [number]))
+    }
+    static now(): number { return RealDate.now() + offset }
+  } as DateConstructor
 }
-globalThis.Date = ShimDate as DateConstructor
 
-// ── 垫片生效后再 import 服务(动态 import,避免任何模块级取时先于垫片) ──────
 async function main() {
-  console.log(`[backfillDay] 目标 ${target},垫片后 now=${new Date().toISOString()}(应为目标日 07:30Z)`)
+  console.log(`[backfillDay] 目标 ${target},${live ? '真实时钟' : '仅私有面板兼容模式'} now=${new Date().toISOString()}`)
 
   // PG best-effort:连上则选股快照同步入库,连不上仅磁盘
   try {
@@ -133,27 +137,13 @@ async function main() {
     const [year, month, day] = target.split('-')
     const root = join(LADDER_ROOT, year, month, day)
     if (!existsSync(root)) return null
-    const candidates = readdirSync(root)
-      .map((name) => {
-        const match = name.match(/^analysis-limit-ladder-v\d+(?:-r(\d+))?\.json$/i)
-        return match ? { name, revision: Number(match[1] ?? 1) } : null
-      })
-      .filter((item): item is { name: string; revision: number } => !!item)
-      .sort((a, b) => b.revision - a.revision)
-    for (const candidate of candidates) {
-      const path = join(root, candidate.name)
-      try {
-        const value = JSON.parse(readFileSync(path, 'utf8')) as {
-          asof?: string
-          archiveStage?: string
-          formalSignalEligible?: boolean
-        }
-        if (value.asof === target) return { path, ...value }
-      } catch {
-        // Ignore a broken older revision and continue to the latest readable one.
-      }
-    }
-    return null
+    const latest = latestLadderIdentity(readdirSync(root))
+    if (!latest) return null
+    const path = join(root, latest.name)
+    try {
+      const value = JSON.parse(readFileSync(path, 'utf8'))
+      return value?.asof === target && matchesLadderIdentity(value, latest) ? { ...value, path } : null
+    } catch { return null }
   }
 
   const steps: Step[] = [
@@ -265,7 +255,11 @@ async function main() {
       const diskAsof = onDisk && !path.includes('*')
         ? (JSON.parse(readFileSync(path, 'utf8')) as { asof?: string }).asof
         : archive?.asof
-      const ok = r.asof === target && onDisk && diskAsof === target
+      const publicStep = ['review', 'structure', 'tempo', 'ladder'].includes(s.key)
+      const accepted = !publicStep || (onDisk && validSettlementArchive(
+        archive ?? JSON.parse(readFileSync(path, 'utf8')), target, s.key as ArchiveKind,
+      ))
+      const ok = r.asof === target && onDisk && diskAsof === target && accepted
       summary.push(
         `${ok ? '✅' : '❌'} ${s.name}: 计算 asof=${r.asof} / 磁盘 ${s.key === 'ladder' ? archive?.path ?? '缺失' : s.archivePath} ${onDisk ? `asof=${diskAsof}` : '缺失'}${archive?.archiveStage ? ` stage=${archive.archiveStage} formal=${archive.formalSignalEligible ?? '缺失'}` : ''} (${secs}s)`,
       )

@@ -6,7 +6,9 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fetchLhbFactorDay } from './moneyflow'
+import { todayShanghai } from '../lib/time'
+import { createLhbCaptureStore, isLhbTradeDate, lhbCaptureIdentity, loadLhbCapture, parseLhbInstant } from './lhbCapture'
+import { fetchLhbFactorDay, lhbFactorDayFromCapture } from './moneyflow'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
@@ -48,6 +50,8 @@ export interface LhbFactor {
 export const EMPTY_LHB_FACTOR: LhbFactor = { onDays: 0, netSum: 0, instDays: 0, instNetSum: 0, hotDays: 0, hotNetSum: 0, score01: 0 }
 
 interface BuildLhbIndexOptions {
+  /** Supplying a decision time always selects the offline capture-v3 path, even for today. */
+  asOf?: string
   institutional?: boolean
   concurrency?: number
   /** @deprecated Kept for callers; factor calculation may not bypass the shared capture. */
@@ -166,6 +170,49 @@ export function loadRecoveredLhbDay(date: string, snapshotDir = DEFAULT_SNAPSHOT
     ?? fromDailySnapshot(readJson(join(snapshotDir, `lhb-${date}.json`)), date)
 }
 
+export type LhbReplayDay =
+  | { date: string; status: 'verified' | 'verified-empty'; identity: ReturnType<typeof lhbCaptureIdentity> }
+  | { date: string; status: 'unavailable'; reason: 'no-verified-capture-as-of' | 'invalid-observation' | 'incomplete-seats' }
+
+/** No live call, display cache, legacy fallback or runtime clock in this path.
+ * The manifest and index derive from the same read, even during a concurrent correction. */
+export function buildLhbIndexAsOf(
+  dates: string[], asOf: string,
+  opts: Pick<BuildLhbIndexOptions, 'snapshotDir' | 'onProgress'> = {},
+) {
+  const cutoff = parseLhbInstant(asOf)
+  if (!Number.isFinite(cutoff)) throw new Error('Invalid LHB asOf')
+  const unique = [...new Set(dates)]
+  if (unique.some((date) => !isLhbTradeDate(date) || date > todayShanghai(cutoff))) throw new Error('Invalid LHB replay date')
+  const read = opts.snapshotDir ? createLhbCaptureStore(join(opts.snapshotDir, 'capture-v3')).load : loadLhbCapture
+  const index: LhbIndex = new Map()
+  const days: LhbReplayDay[] = []
+  for (const date of unique) {
+    const capture = read(date, asOf)
+    if (!capture) {
+      // Do not even disclose that a later revision exists.
+      days.push({ date, status: 'unavailable', reason: 'no-verified-capture-as-of' })
+    } else {
+      const observed = parseLhbInstant(capture.observedAt)
+      if (capture.tradeDate !== date || !Number.isFinite(observed) ||
+          observed < Date.parse(date + 'T15:00:00+08:00') || observed > cutoff) {
+        days.push({ date, status: 'unavailable', reason: 'invalid-observation' })
+      } else {
+        const day = lhbFactorDayFromCapture(capture)
+        if (!day.complete) {
+          days.push({ date, status: 'unavailable', reason: 'incomplete-seats' })
+        } else {
+          const rows = rowsFromDay(day, true)
+          index.set(date, rows)
+          days.push({ date, status: rows.size ? 'verified' : 'verified-empty', identity: lhbCaptureIdentity(capture) })
+        }
+      }
+    }
+    opts.onProgress?.(days.length, unique.length)
+  }
+  return { index, days }
+}
+
 /** 受限并发 map(保序)。 */
 async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)
@@ -191,6 +238,10 @@ export async function buildLhbIndex(
   dates: string[],
   opts: BuildLhbIndexOptions = {},
 ): Promise<LhbIndex> {
+  if ('asOf' in opts) {
+    if (opts.institutional === false) throw new Error('LHB replay requires full seat coverage')
+    return buildLhbIndexAsOf(dates, opts.asOf ?? '', opts).index
+  }
   const institutional = opts.institutional !== false
   const concurrency = opts.concurrency ?? 4
   const index: LhbIndex = new Map()
@@ -269,7 +320,7 @@ export function lhbIncompleteDates(index: LhbIndex, windowDates: string[]): stri
 
 /**
  * 在给定窗口交易日内聚合某股的龙虎榜因子。windowDates 应为信号日(含)及其前若干交易日。
- * 兼容旧聚合会跳过缺日；严格回放应先用 lhbMissingDates 检查窗口覆盖，且按观察时点选取采集版本。
+ * 兼容旧聚合会跳过缺日；严格回放请使用 replayLhbWindow，不要直接给缺日索引打分。
  * score01(用于加分,单调):机构多日净买 > 机构单日净买 > 仅全口径净买>0 > 无榜。
  */
 export function lhbFactorFor(code: string, windowDates: string[], index: LhbIndex): LhbFactor {

@@ -1802,10 +1802,19 @@ function ladderRoleScore(role: LadderRole): number {
   }[role]
 }
 
+function completeFlowRow(day: LhbDay) {
+  return (day.quality == null || day.quality === 'verified') && !day.incomplete?.length
+}
+
+function completeFlowDay(day?: Map<string, LhbDay>) {
+  // Mixed/legacy evidence cannot be archived or scored as a complete EastMoney report.
+  return day?.size && [...day.values()].every(completeFlowRow) ? day : new Map<string, LhbDay>()
+}
+
 export function scoreLadderFundFlow(day?: LhbDay): LadderFundFlow {
   const moneyMagnitude = (value: number, cap: number) =>
     clamp(Math.log10(1 + Math.abs(value) / 1e6) / Math.log10(301) * cap, 0, cap)
-  if (!day) {
+  if (!day || !completeFlowRow(day)) {
     return {
       available: false,
       score: null,
@@ -3298,7 +3307,7 @@ async function computeCurrentAnalysis(asof: string): Promise<LimitLadderAnalysis
     themeAnchors,
     promotionStatistics,
   )
-  const lhbForDay = lhbIndex.get(asof) ?? new Map<string, LhbDay>()
+  const lhbForDay = completeFlowDay(lhbIndex.get(asof))
   const fundFlowComplete = lhbForDay.size > 0
   const formalDataCodes = new Set(formalDataUniverse.map((stock) => stock.code))
   const archivalTechnicalResults = technicalResults.filter(([code]) => formalDataCodes.has(code))
@@ -6306,8 +6315,10 @@ async function recoverFrozenLadderAnalysis(asof: string): Promise<LimitLadderAna
   if (merged.length !== archived.stocks.length || merged.some((stock) => !archivedByCode.has(stock.code))) {
     throw new Error('冻结行情股票池与分析归档不一致，拒绝补全')
   }
-  const lhbIndex = await buildLhbIndex([asof], { institutional: true, concurrency: 1 })
-  const lhb = lhbIndex.get(asof) ?? new Map<string, LhbDay>()
+  // Frozen recovery is strictly offline. A later observation is a new revision;
+  // the original market evidence and its receipt clocks remain unchanged.
+  const lhbIndex = await buildLhbIndex([asof], { asOf: new Date().toISOString() })
+  const lhb = completeFlowDay(lhbIndex.get(asof))
   if (!lhb.size) return { ...archived, archived: true, strategyStatus: 'research' }
   const quality = {
     ...archived.quality,

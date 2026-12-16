@@ -5,7 +5,7 @@
 // limit-up metrics behind 开盘啦's "情绪温度计"; the 0-100 temperature itself is
 // a documented heuristic we compute here, NOT an official value from the app.
 
-import { createCache, sessionTtl } from '../lib/cache'
+import { createMarketCache, sessionTtl } from '../lib/cache'
 import { fetchWithProxy } from '../lib/llm'
 import type { DataStatus } from '../market-data/dataQuality'
 import { fetchAShareData } from './ashare'
@@ -41,8 +41,9 @@ const KPL_HEADERS = {
 const KPL_DEVICE_ID = '00000000-025d-1ffd-fa71-8fd5272bb997'
 
 const fullSentimentTtl = sessionTtl(60_000, 30 * 60_000)
-const sentimentCache = createCache<SentimentData>({
+const sentimentCache = createMarketCache<SentimentData>({
   name: 'Sentiment',
+  splitAtClose: true,
   // A failed/partial feed can recover after close. Do not pin that degraded
   // result for the full closed-session TTL; retain cache deduplication while
   // allowing the next request after one minute to probe the provider again.
