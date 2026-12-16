@@ -51,6 +51,7 @@ const mockData: AShareData = {
       prevClose: 2173.05,
     },
   ],
+  totalTurnover: null,
   limitUpCount: 65,
   limitDownCount: 12,
   advance: 2800,
@@ -68,6 +69,7 @@ const mockData: AShareData = {
 
 const defaultResult: AShareResult = {
   data: mockData,
+  status: 'full',
   loading: false,
   error: null,
   lastUpdated: new Date('2026-05-26T10:00:00'),
@@ -75,6 +77,7 @@ const defaultResult: AShareResult = {
 }
 
 // Mock the hook
+let sentimentStatus: 'stale' | 'full' = 'full'
 let hookResult: AShareResult = { ...defaultResult }
 vi.mock('../hooks/useAShareData', () => ({
   useAShareData: () => hookResult,
@@ -116,6 +119,7 @@ vi.mock('../hooks/useHighs', () => ({
 // Sentiment metrics are merged into the banner; mock the hook so no real fetch fires.
 vi.mock('../hooks/useSentiment', () => ({
   useSentiment: () => ({
+    status: sentimentStatus,
     data: {
       date: '2026-06-04',
       limitUp: 78,
@@ -136,6 +140,7 @@ vi.mock('../hooks/useSentiment', () => ({
 describe('AShareBanner', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    sentimentStatus = 'full'
     hookResult = { ...defaultResult, refresh: vi.fn() }
   })
 
@@ -196,17 +201,26 @@ describe('AShareBanner', () => {
 
   it('renders profitability score', () => {
     render(<AShareBanner t={t} />)
-    expect(screen.getByText('/100')).toBeInTheDocument()
+    expect(screen.getByText('/100').parentElement).toHaveTextContent('64/100')
+  })
+
+  it('does not score stale limit pools or display a stale sentiment as fresh', () => {
+    hookResult = { ...defaultResult, status: 'stale' }
+    sentimentStatus = 'stale'
+    render(<AShareBanner t={t} />)
+    expect(screen.getByText(t.ashare.stale)).toBeInTheDocument()
+    expect(screen.getByText('/100').parentElement).toHaveTextContent('—/100')
+    expect(screen.queryByText('58')).not.toBeInTheDocument()
   })
 
   it('renders loading skeleton when loading and no data', () => {
-    hookResult = { data: null, loading: true, error: null, lastUpdated: null, refresh: vi.fn() }
+    hookResult = { status: 'unavailable', data: null, loading: true, error: null, lastUpdated: null, refresh: vi.fn() }
     const { container } = render(<AShareBanner t={t} />)
     expect(container.querySelectorAll('.macro-skeleton').length).toBeGreaterThan(0)
   })
 
   it('renders empty state with retry button when no data and not loading', () => {
-    hookResult = { data: null, loading: false, error: null, lastUpdated: null, refresh: vi.fn() }
+    hookResult = { status: 'unavailable', data: null, loading: false, error: null, lastUpdated: null, refresh: vi.fn() }
     render(<AShareBanner t={t} />)
     expect(screen.getByText('Loading...')).toBeInTheDocument()
     expect(screen.getByText('Retry')).toBeInTheDocument()
@@ -215,7 +229,7 @@ describe('AShareBanner', () => {
   it('calls refresh when retry button is clicked in empty state', async () => {
     const user = userEvent.setup()
     const refresh = vi.fn()
-    hookResult = { data: null, loading: false, error: null, lastUpdated: null, refresh }
+    hookResult = { status: 'unavailable', data: null, loading: false, error: null, lastUpdated: null, refresh }
     render(<AShareBanner t={t} />)
     await user.click(screen.getByText('Retry'))
     expect(refresh).toHaveBeenCalled()

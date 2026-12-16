@@ -74,7 +74,7 @@ export function useHotList(date: string = getLastTradingDay()): HotListResult {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(
-    cachedData && cachedEntry ? new Date(cachedEntry.timestamp) : null,
+    cachedData && cachedEntry?.savedAt?.hotlist != null ? new Date(cachedEntry.savedAt.hotlist) : null,
   )
   const [status, setStatus] = useState<HotListResult['status']>(cachedData ? (isLatest ? 'stale' : responseStatus(cachedData)) : 'unavailable')
   const fetching = useRef(false)
@@ -94,7 +94,7 @@ export function useHotList(date: string = getLastTradingDay()): HotListResult {
     // Show cached data immediately if we have it.
     if (hasCache) {
       setCurrentData(cached!)
-      setLastUpdated(entry ? new Date(entry.timestamp) : null)
+      setLastUpdated(entry?.savedAt?.hotlist != null ? new Date(entry.savedAt.hotlist) : null)
       setError(null)
       setStatus(isLatest ? 'stale' : responseStatus(cached!))
     }

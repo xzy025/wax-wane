@@ -44,7 +44,10 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
   const [concept, setConcept] = useState<string | null>(null) // null → 全部
 
   const m = t.moneyflow
-  const selectedDate = date || latest || getLastTradingDay()
+  const selectedDate = date || data?.tradeDate || latest || getLastTradingDay()
+  // An empty provisional response is not a verified zero-flow observation.
+  const summary = data && (data.buy.length || data.sell.length ||
+    data.quality === 'verified' || data.status === 'complete') ? data.summary : null
 
   // 概念太多会糊成墙：只保留出现 ≥2 次的共性概念作筛选 chips。
   const conceptChips = (data?.concepts ?? []).filter((c) => c.count >= 2)
@@ -82,6 +85,9 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
         <p className="muted-line" role="status">
           {[
             m.tradeDate + ' ' + data.tradeDate,
+            data.windowDates && period > 1 && data.windowDates.join(' / '),
+            data.status === 'provisional' && m.provisional,
+            data.status === 'complete' && m.complete,
             data.fromSnapshot && m.saved,
             data.source === 'exchange' && m.exchange,
             data.quality === 'partial' && m.partial,
@@ -90,7 +96,7 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
           ].filter(Boolean).join(' · ')}
         </p>
       )}
-      {error && <div className="banner-error">{m.loadFail}</div>}
+      {error && <div className="banner-error">{data ? m.previous : m.loadFail}</div>}
 
       <div className="dt-segs">
         <div className="seg-group" role="radiogroup" aria-label={m.periodLabel}>
@@ -111,10 +117,10 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
 
       {/* 汇总 */}
       <div className="dt-summary">
-        <Stat label={m.summary.inflowCount} value={`${data?.summary.inflowCount ?? 0}${m.stocksUnit}`} tone="up" />
-        <Stat label={m.summary.outflowCount} value={`${data?.summary.outflowCount ?? 0}${m.stocksUnit}`} tone="down" />
-        <Stat label={m.summary.totalInflow} value={fmtYi(data?.summary.totalInflow ?? 0)} tone="up" />
-        <Stat label={m.summary.totalOutflow} value={fmtYi(data?.summary.totalOutflow ?? 0)} tone="down" />
+        <Stat label={m.summary.inflowCount} value={summary?.inflowCount == null ? '—' : `${summary.inflowCount}${m.stocksUnit}`} tone="up" />
+        <Stat label={m.summary.outflowCount} value={summary?.outflowCount == null ? '—' : `${summary.outflowCount}${m.stocksUnit}`} tone="down" />
+        <Stat label={m.summary.totalInflow} value={summary?.totalInflow == null ? '—' : fmtYi(summary.totalInflow)} tone="up" />
+        <Stat label={m.summary.totalOutflow} value={summary?.totalOutflow == null ? '—' : fmtYi(summary.totalOutflow)} tone="down" />
       </div>
 
       {/* 筛选：净流入/净流出 + 概念 */}

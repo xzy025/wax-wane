@@ -137,7 +137,7 @@ export default function MarketView({
           </div>
           <span className="market-section-meta">{copy.contextMeta}</span>
         </div>
-        <MacroBanner key={`macro-${refreshKey}`} t={t} date={selectedDate} />
+        <MacroBanner key={`macro-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
       </section>
 
       <section className="market-section">
@@ -149,7 +149,7 @@ export default function MarketView({
           </div>
           <span className="market-section-meta">{copy.ashareMeta}</span>
         </div>
-        <AShareBanner key={`ashare-${refreshKey}`} t={t} date={selectedDate} />
+        <AShareBanner key={`ashare-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
       </section>
 
       <section className="market-section">
@@ -163,10 +163,10 @@ export default function MarketView({
         </div>
         <div className="market-cross-grid">
           <div className="market-cross-column">
-            <HKBanner key={`hk-${refreshKey}`} t={t} date={selectedDate} />
+            <HKBanner key={`hk-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
           </div>
           <div className="market-cross-column">
-            <USBanner key={`us-${refreshKey}`} t={t} date={selectedDate} />
+            <USBanner key={`us-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
           </div>
         </div>
       </section>
@@ -180,7 +180,7 @@ export default function MarketView({
           </div>
           <span className="market-section-meta">{copy.hotMeta}</span>
         </div>
-        <HotListBanner key={`hot-${refreshKey}`} t={t} date={selectedDate} />
+        <HotListBanner key={`hot-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
       </section>
 
       <div className="market-footer-note">

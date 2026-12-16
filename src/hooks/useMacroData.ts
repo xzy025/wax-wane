@@ -49,7 +49,7 @@ export function useMacroData(date: string = getLastTradingDay()): MacroDataResul
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(
-    cachedData && cachedData.length > 0 && cachedEntry ? new Date(cachedEntry.timestamp) : null,
+    cachedData && cachedData.length > 0 && cachedEntry?.savedAt?.macro != null ? new Date(cachedEntry.savedAt.macro) : null,
   )
   const [status, setStatus] = useState<MacroDataResult['status']>(cachedData?.length ? (isLatest ? 'stale' : responseStatus(cachedData)) : 'unavailable')
   const fetching = useRef(false)
@@ -67,9 +67,9 @@ export function useMacroData(date: string = getLastTradingDay()): MacroDataResul
     const cached = entry?.macro as MacroIndicator[] | undefined
 
     // If cached data exists, use it (for both today and past dates)
-    if (cached && cached.length > 0) {
+    if (cached && cached.length > 0 && !(isLatest && entry?.revalidate?.macro)) {
       setCurrentData(cached)
-      setLastUpdated(entry ? new Date(entry.timestamp) : null)
+      setLastUpdated(entry?.savedAt?.macro != null ? new Date(entry.savedAt.macro) : null)
       setError(null)
       setStatus(isLatest ? 'stale' : responseStatus(cached))
       setLoading(false)

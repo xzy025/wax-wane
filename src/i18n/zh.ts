@@ -284,6 +284,9 @@ export default {
     },
   },
   moneyflow: {
+    provisional: '暂定榜',
+    complete: '已定榜',
+    previous: '刷新失败，保留上次同窗口数据',
     title: '龙虎榜',
     partial: '榜单或席位不完整，仅供回看',
     archiveError: '本次数据未能归档',
@@ -1278,6 +1281,9 @@ export default {
     yesterday: '昨天',
   },
   ashare: {
+    stale: '含过期行情',
+    partial: '行情不完整',
+    unavailable: '不可用',
     shIndex: '上证指数',
     szIndex: '深证成指',
     chiNext: '创业板指',

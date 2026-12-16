@@ -287,6 +287,9 @@ export default {
     },
   },
   moneyflow: {
+    provisional: 'Provisional',
+    complete: 'Complete',
+    previous: 'Refresh failed; showing previous data for this window',
     title: 'Dragon-Tiger Board',
     partial: 'Partial board or seats; review only',
     archiveError: 'Could not archive this observation',
@@ -1326,6 +1329,9 @@ export default {
     yesterday: 'Yesterday',
   },
   ashare: {
+    stale: 'Stale quotes',
+    partial: 'Partial data',
+    unavailable: 'Unavailable',
     shIndex: 'Shanghai',
     szIndex: 'Shenzhen',
     chiNext: 'ChiNext',

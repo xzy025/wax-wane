@@ -103,7 +103,7 @@ function tempStyle(temp: number, s: Translation['sentiment']): { color: string; 
 
 export default function AShareBanner({ t, date }: AShareBannerProps) {
   const { data, loading, error, lastUpdated, status, refresh } = useAShareData(date)
-  const { data: sentiment, refresh: refreshSentiment } = useSentiment(date)
+  const { data: sentiment, status: sentimentStatus, refresh: refreshSentiment } = useSentiment(date)
   const { data: highs, refresh: refreshHighs } = useHighs(date)
   const hasData = !!data
   const [prevHighExpanded, setPrevHighExpanded] = useState(false)
@@ -117,7 +117,13 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
     refreshHighs()
   }
 
-  const score = data
+  // A partial volume history alone does not invalidate fresh breadth + limit pools.
+  const quality = data?.quality
+  const inputsReady = status === 'full' || (status === 'degraded' && quality &&
+    [quality.limitUp, quality.limitDown, quality.breadth].every(item => item?.status === 'full' && !item.stale))
+  const showSentiment = sentimentStatus !== 'stale' && sentimentStatus !== 'unavailable' &&
+    (sentiment?.source !== 'derived' || inputsReady)
+  const score = data && inputsReady
     ? calcProfitabilityScore(data.limitUpCount, data.limitDownCount, data.advance, data.decline)
     : null
   const adRatio = data && data.advance != null && data.decline != null && data.decline > 0
@@ -145,8 +151,13 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
             </span>
           )}
           {error && hasData && <span style={{ color: 'var(--red)' }}>{t.ashare.error}</span>}
-          {status === 'stale' && hasData && <span style={{ color: 'var(--orange)' }}>Stale</span>}
-          {status === 'degraded' && hasData && <span style={{ color: 'var(--orange)' }}>Partial data</span>}
+          {status === 'stale' && hasData && <span style={{ color: 'var(--orange)' }}>{t.ashare.stale}</span>}
+          {sentiment && (!showSentiment || sentimentStatus === 'degraded') && (
+            <span style={{ color: 'var(--orange)' }}>
+              {t.sentiment.temperature}: {showSentiment ? t.ashare.partial : t.ashare.unavailable}
+            </span>
+          )}
+          {status === 'degraded' && hasData && <span style={{ color: 'var(--orange)' }}>{t.ashare.partial}</span>}
         </div>
         {/* Index cards */}
         {loading && !hasData ? (
@@ -263,7 +274,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <div>
                 <div className="ashare-stat-label">{t.ashare.prevHigh}</div>
                 <div className="ashare-stat-value">
-                  {highs?.prevHigh.count ?? 0}
+                  {highs?.prevHigh.count ?? '—'}
                   {(highs?.prevHigh.stocks.length ?? 0) > 0 &&
                     (prevHighExpanded ? (
                       <CaretUp size={12} style={{ marginLeft: 4, verticalAlign: 'middle' }} />
@@ -289,7 +300,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <div>
                 <div className="ashare-stat-label">{t.ashare.high52w}</div>
                 <div className="ashare-stat-value">
-                  {highs?.high52w.count ?? 0}
+                  {highs?.high52w.count ?? '—'}
                   {(highs?.high52w.stocks.length ?? 0) > 0 &&
                     (high52wExpanded ? (
                       <CaretUp size={12} style={{ marginLeft: 4, verticalAlign: 'middle' }} />
@@ -308,12 +319,12 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
                   {score ?? '—'}
                   <span className="ashare-score-unit">/100</span>
                 </div>
-                <div className="ashare-score-label">{score == null ? 'Unavailable' : getProfitabilityLabel(t, score)}</div>
+                <div className="ashare-score-label">{score == null ? t.ashare.unavailable : getProfitabilityLabel(t, score)}</div>
               </div>
             </div>
 
             {/* Merged sentiment metrics (开盘啦): only the items A-share banner lacked. */}
-            {sentiment && (
+            {sentiment && showSentiment && (
               <>
                 <div className="ashare-stat">
                   <Fire size={14} aria-hidden="true" className="ashare-stat-icon up" />
@@ -330,7 +341,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
 
                 {(() => {
                   const temp = sentiment.temperature
-                  const style = temp == null ? { color: 'var(--muted)', label: 'Unavailable' } : tempStyle(temp, t.sentiment)
+                  const style = temp == null ? { color: 'var(--muted)', label: t.ashare.unavailable } : tempStyle(temp, t.sentiment)
                   return (
                     <div className="ashare-stat" title={t.sentiment.source}>
                       <Thermometer size={14} aria-hidden="true" className="ashare-stat-icon" style={{ color: style.color }} />

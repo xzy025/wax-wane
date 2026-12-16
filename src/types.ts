@@ -259,6 +259,9 @@ export interface Translation {
     }
   }
   moneyflow: {
+    provisional: string
+    complete: string
+    previous: string
     partial: string
     archiveError: string
     legacy: string
@@ -532,6 +535,9 @@ export interface Translation {
     yesterday: string
   }
   ashare: {
+    stale: string
+    partial: string
+    unavailable: string
     shIndex: string
     szIndex: string
     chiNext: string
