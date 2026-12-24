@@ -4,7 +4,7 @@
 //     2) 营业部明细 RPT_BILLBOARD_DAILYDETAILS{BUY,SELL}（各一次取全市场当日 ~510 行）→ 主要买/卖营业部
 //     3) 逐股 push2 slist/get（spt=3，个股所属板块）→ 概念标签（限时、限量补齐；多日榜只读缓存）
 //   3日/5日：取「截至所选日期的最近 N 个交易日」各日主报表，按个股累计净额 + 上榜天数 + 营业部（跨窗口同营业部累加金额取 top N）。
-//   结果组织为「主力在买什么(净流入) / 主力在卖什么(净流出)」两列卡片 + 4 个汇总 + 概念计数。
+//   结果组织为「主力在买什么(净流入) / 机游共振 / 主力在卖什么(净流出)」卡片 + 4 个汇总 + 概念计数。
 //   按 交易日×窗口 缓存：历史日期不可变长缓存，当日短缓存。概念另按 code 缓存（跨日期/窗口复用）。
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
@@ -67,6 +67,7 @@ export interface DragonTigerResult {
   windowDates: string[] // 实际参与聚合的交易日，便于核验窗口没有被静默缩短
   buy: LhbStock[] // 净流入（netAmt>0），按净额降序
   sell: LhbStock[] // 净流出（netAmt<0），按净额升序（最负在前）
+  resonance?: ResonanceStock[] // 机游共振：机构与游资都净买入，按 机构买入+游资买入 降序
   summary: DragonTigerSummary
   concepts: ConceptTally[] // 概念 → 出现次数，供筛选 chips（按次数降序）
   lastUpdated: string
@@ -345,6 +346,93 @@ export function tallyConcepts(stocks: Pick<LhbStock, 'concepts'>[]): ConceptTall
     for (const c of s.concepts) counts.set(c, (counts.get(c) ?? 0) + 1)
   }
   return [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count)
+}
+
+// ── 机游共振 ─────────────────────────────────────────────
+// 口径与 fetchSeatNetByDate（机构/游资因子）一致：只用单日披露席位，按 classifySeat 分类，
+// 'inst' = 机构专用，'hot' = 知名游资；拉萨系（散户集中席位）、北向、普通营业部均不计。
+// 与因子路径不同：展示列在截 top3 之前对全量席位按日去重，避免同一原因重复披露被加两次。
+
+export interface SeatClassRow {
+  code: string
+  name: string
+  amount: number
+  reason?: string
+}
+
+/** 个股的机构/游资席位买卖与净额（元）。 */
+export interface SeatClassNet {
+  instBuy: number
+  instSell: number
+  instNet: number
+  hotBuy: number
+  hotSell: number
+  hotNet: number
+}
+
+/** 机游共振个股：龙虎榜个股 + 机构/游资席位金额；resonanceBuyAmt = instBuy + hotBuy（排序键）。 */
+export interface ResonanceStock extends LhbStock, SeatClassNet {
+  resonanceBuyAmt: number
+}
+
+/**
+ * 按日席位行（买/卖）→ 每只股票的机构/游资席位金额。逐日先 dedupeSeatRows（同股同席位多原因只留最大），
+ * 只计单日披露（disclosureCycleDays === 1），再跨日累加。
+ */
+export function sumSeatClassNets(
+  days: Array<{ buy: SeatClassRow[]; sell: SeatClassRow[] }>,
+): Map<string, SeatClassNet> {
+  const out = new Map<string, SeatClassNet>()
+  const get = (code: string): SeatClassNet => {
+    let cur = out.get(code)
+    if (!cur) {
+      cur = { instBuy: 0, instSell: 0, instNet: 0, hotBuy: 0, hotSell: 0, hotNet: 0 }
+      out.set(code, cur)
+    }
+    return cur
+  }
+  for (const day of days) {
+    for (const [side, rows] of [['buy', day.buy], ['sell', day.sell]] as const) {
+      for (const r of dedupeSeatRows(rows)) {
+        if (!r.code || disclosureCycleDays(r.reason ?? '') !== 1) continue
+        const cls = classifySeat(r.name)
+        if (cls !== 'inst' && cls !== 'hot') continue
+        const cur = get(r.code)
+        const amt = Number(r.amount) || 0
+        if (cls === 'inst') {
+          if (side === 'buy') cur.instBuy += amt
+          else cur.instSell += amt
+        } else if (side === 'buy') cur.hotBuy += amt
+        else cur.hotSell += amt
+      }
+    }
+  }
+  for (const cur of out.values()) {
+    cur.instNet = cur.instBuy - cur.instSell
+    cur.hotNet = cur.hotBuy - cur.hotSell
+  }
+  return out
+}
+
+/** 机游共振：机构净买入 > 0 且 游资净买入 > 0；按 机构买入 + 游资买入 降序。 */
+export function pickResonance<T extends { code: string }>(
+  stocks: T[],
+  nets: Map<string, SeatClassNet>,
+): Array<T & SeatClassNet & { resonanceBuyAmt: number }> {
+  const out: Array<T & SeatClassNet & { resonanceBuyAmt: number }> = []
+  for (const s of stocks) {
+    const n = nets.get(s.code)
+    if (!n || !(n.instNet > 0 && n.hotNet > 0)) continue
+    out.push({ ...s, ...n, resonanceBuyAmt: n.instBuy + n.hotBuy })
+  }
+  return out.sort((a, b) => b.resonanceBuyAmt - a.resonanceBuyAmt)
+}
+
+function resonanceFromSeatDays<T extends { code: string }>(
+  stocks: T[],
+  days: Array<{ buy: SeatClassRow[]; sell: SeatClassRow[] }>,
+) {
+  return pickResonance(stocks, sumSeatClassNets(days))
 }
 
 // ── 并发工具 ─────────────────────────────────────────────
@@ -994,7 +1082,7 @@ async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
   const archived = date ? archivedDay(date) : null
   if (!archived && date && date < shanghaiDateStr()) {
     const saved = loadDailySnapshot(date)
-    if (saved && saved.source !== 'exchange') return saved
+    if (saved && saved.source !== 'exchange') return withSingleDayResonance(saved)
   }
   const main = archived ?? await fetchFullDay(date)
   const tradeDate = main.tradeDate
@@ -1016,6 +1104,7 @@ async function buildSingleDay(date?: string): Promise<DragonTigerResult> {
   }))
 
   const result = assemble(tradeDate, [tradeDate], 1, stocks, stocks)
+  result.resonance = singleDayResonance(stocks, main)
   if (main.archiveError) result.archiveError = true
   result.quality = main.observedAt && !main.archiveError ? 'verified' : 'partial'
   if (main.observedAt) result.observedAt = result.lastUpdated = main.observedAt
@@ -1069,6 +1158,7 @@ async function buildWindow(date: string | undefined, window: number): Promise<Dr
     sellSeats: sellSeatMap.get(s.code) ?? [],
   }))
   const result = assemble(dates[0], dates, window as 3 | 5, stocks, aggregated)
+  result.resonance = windowResonance(aggregated, perDay, tags, useCache)
   if (perDay.some((day) => day.archiveError)) result.archiveError = true
   result.quality = !result.archiveError && perDay.length === window && (!latest || latest.tradeDate === dates[0]) &&
     perDay.every((day) => day.observedAt) ? 'verified' : 'partial'
@@ -1111,10 +1201,72 @@ function emptyResult(tradeDate: string): DragonTigerResult {
     windowDates: [],
     buy: [],
     sell: [],
+    resonance: [],
     summary: { inflowCount: 0, outflowCount: 0, totalInflow: 0, totalOutflow: 0 },
     concepts: [],
     lastUpdated: new Date().toISOString(),
     status: 'provisional',
+  }
+}
+
+/** 当日榜机游共振：用截 top3 之前的全量席位，在全部上榜个股里筛选。失败只让该列为空。 */
+function singleDayResonance(stocks: LhbStock[], day: MainReport): ResonanceStock[] {
+  try {
+    return resonanceFromSeatDays(stocks, [{ buy: day.buySeatRows, sell: day.sellSeatRows }])
+  } catch (err) {
+    console.warn('[DragonTiger] resonance failed:', err instanceof Error ? err.message : err)
+    return []
+  }
+}
+
+/** 旧展示快照没有机游共振列时，读取时按全量席位补算，不改写快照文件，也不把补算写成新归档。 */
+async function withSingleDayResonance(saved: DragonTigerResult): Promise<DragonTigerResult> {
+  if (Array.isArray(saved.resonance)) return saved
+  try {
+    const archived = archivedDay(saved.tradeDate)
+    const pool = [...saved.buy, ...saved.sell]
+    if (archived) {
+      return { ...saved, resonance: singleDayResonance(pool, archived) }
+    }
+    const [buy, sell] = await Promise.all([
+      fetchSeatRows(saved.tradeDate, 'BUY'),
+      fetchSeatRows(saved.tradeDate, 'SELL'),
+    ])
+    return {
+      ...saved,
+      resonance: resonanceFromSeatDays(pool, [{ buy: buy.rows, sell: sell.rows }]),
+    }
+  } catch (err) {
+    console.warn('[DragonTiger] snapshot resonance failed:', err instanceof Error ? err.message : err)
+    return { ...saved, resonance: [] }
+  }
+}
+
+/** 3日/5日榜机游共振：窗口内各日全量席位逐日去重后累加；候选为窗口内全部上榜个股（不受每侧 top N 截断）。 */
+function windowResonance(
+  aggregated: LhbWithDays[],
+  perDay: MainReport[],
+  tags: Map<string, string[]>,
+  useCache: boolean,
+): ResonanceStock[] {
+  try {
+    const picked = resonanceFromSeatDays(
+      aggregated,
+      perDay.map((day) => ({ buy: day.buySeatRows, sell: day.sellSeatRows })),
+    )
+    if (picked.length === 0) return []
+    const codes = new Set(picked.map((s) => s.code))
+    const buySeatMap = groupSeatsByCode(perDay.flatMap((day) => displaySeats(day, 'BUY')).filter((r) => codes.has(r.code)))
+    const sellSeatMap = groupSeatsByCode(perDay.flatMap((day) => displaySeats(day, 'SELL')).filter((r) => codes.has(r.code)))
+    return picked.map((s) => ({
+      ...s,
+      concepts: tags.get(s.code) ?? (useCache ? cachedConcepts(s.code) : []),
+      buySeats: buySeatMap.get(s.code) ?? [],
+      sellSeats: sellSeatMap.get(s.code) ?? [],
+    }))
+  } catch (err) {
+    console.warn('[DragonTiger] window resonance failed:', err instanceof Error ? err.message : err)
+    return []
   }
 }
 
@@ -1156,7 +1308,7 @@ async function loadBoardOnce(date: string | undefined, win: number): Promise<Dra
   } catch (err) {
     const fallback = win === 1 ? (date ? loadDailySnapshot(date) : loadLatestDailySnapshot()) : null
     if (!fallback) throw err
-    data = fallback
+    data = await withSingleDayResonance(fallback)
   }
   // 当日（缺省或解析出的交易日==今日）短缓存，历史长缓存。
   // 空榜不缓存:buildWindow 在交易日历取数失败时返回 emptyResult,若按历史

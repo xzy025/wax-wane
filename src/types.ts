@@ -293,6 +293,11 @@ export interface Translation {
     daysSuffix: string
     conceptAll: string
     buyTitle: string
+    resonanceTitle: string
+    resonanceEmpty: string
+    resonanceBuy: string
+    instNet: string
+    hotNet: string
     sellTitle: string
     dealAmt: string
     reasonLabel: string

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowClockwise, ArrowUp, ArrowDown, ChartBar } from 'phosphor-react'
-import { useMoneyFlow, useTradingDates, type LhbStock, type Seat } from '../hooks/useMoneyFlow'
+import { useMoneyFlow, useTradingDates, type LhbStock, type ResonanceStock, type Seat } from '../hooks/useMoneyFlow'
 import MarketDatePicker, { getLastTradingDay } from '../components/MarketDatePicker'
 import type { Translation } from '../types'
 
@@ -56,10 +56,12 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
   const matchConcept = (s: LhbStock) => !activeConcept || s.concepts.includes(activeConcept)
   const buy = (data?.buy ?? []).filter(matchConcept)
   const sell = (data?.sell ?? []).filter(matchConcept)
+  const resonance = (data?.resonance ?? []).filter(matchConcept)
   const totalCount = (data?.buy.length ?? 0) + (data?.sell.length ?? 0)
 
   const showBuy = flow !== 'outflow'
   const showSell = flow !== 'inflow'
+  const boardCols = (showBuy ? 2 : 0) + (showSell ? 1 : 0)
 
   return (
     <section className="view-stack moneyflow-view">
@@ -167,12 +169,21 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
       ) : totalCount === 0 ? (
         <MoneyFlowEmpty message={m.noData} hint={m.hint} refreshLabel={m.refresh} onRefresh={refresh} />
       ) : (
-        <div className="dt-board">
+        <div className={`dt-board cols-${boardCols}`}>
           {showBuy && (
             <Column title={m.buyTitle} count={buy.length} dir="up">
               {buy.map((s) => (
                 <LhbCard key={s.code} s={s} t={t} showDays={period > 1} />
               ))}
+            </Column>
+          )}
+          {showBuy && (
+            <Column title={m.resonanceTitle} count={resonance.length} dir="up">
+              {resonance.length === 0 ? (
+                <p className="muted-line dt-resonance-empty">{m.resonanceEmpty}</p>
+              ) : (
+                resonance.map((s) => <LhbCard key={s.code} s={s} t={t} showDays={period > 1} resonance={s} />)
+              )}
             </Column>
           )}
           {showSell && (
@@ -247,7 +258,17 @@ function Column({
   )
 }
 
-function LhbCard({ s, t, showDays }: { s: LhbStock; t: Translation; showDays: boolean }) {
+function LhbCard({
+  s,
+  t,
+  showDays,
+  resonance,
+}: {
+  s: LhbStock
+  t: Translation
+  showDays: boolean
+  resonance?: ResonanceStock
+}) {
   const m = t.moneyflow
   const up = s.netAmt >= 0
   return (
@@ -282,6 +303,20 @@ function LhbCard({ s, t, showDays }: { s: LhbStock; t: Translation; showDays: bo
           <span className="dt-reason-label">{m.reasonLabel}</span>
           {s.reason}
         </p>
+      )}
+
+      {resonance && (
+        <div className="dt-card-sub dt-resonance">
+          <span className="dt-resonance-buy">
+            {m.resonanceBuy} <b className="mono positive-text">{fmtYi(resonance.resonanceBuyAmt)}</b>
+          </span>
+          <span>
+            {m.instNet} <b className={`mono ${colorClass(resonance.instNet)}`}>{fmtYi(resonance.instNet)}</b>
+          </span>
+          <span>
+            {m.hotNet} <b className={`mono ${colorClass(resonance.hotNet)}`}>{fmtYi(resonance.hotNet)}</b>
+          </span>
+        </div>
       )}
 
       <SeatRow label={m.buySeats} seats={s.buySeats} tone="up" />
