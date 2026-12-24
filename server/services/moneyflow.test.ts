@@ -8,6 +8,8 @@ import {
   pickConcepts,
   computeSummary,
   tallyConcepts,
+  sumSeatClassNets,
+  pickResonance,
 } from './moneyflow'
 
 /** 窗口聚合输入的单日个股行（已按个股聚合）。 */
@@ -162,5 +164,62 @@ describe('tallyConcepts', () => {
     expect(out[0]).toEqual({ name: 'PCB', count: 3 })
     expect(out.map((c) => c.name)).toContain('半导体')
     expect(out.find((c) => c.name === '机器人')!.count).toBe(1)
+  })
+})
+
+describe('sumSeatClassNets / pickResonance (机游共振)', () => {
+  const row = (code: string, name: string, amount: number, reason = '日换手率达到20%的前5只证券') => ({
+    code, name, amount, reason,
+  })
+  const HOT = '国泰君安证券股份有限公司南京太平南路证券营业部'
+  const LHASA = '东方财富证券股份有限公司拉萨团结路第一证券营业部'
+  const THREE_DAY = '连续三个交易日内，涨幅偏离值累计达到20%的证券'
+
+  it('classifies 机构专用 as inst and known hot-money seats as hot; 拉萨/北向/普通营业部 are ignored', () => {
+    const nets = sumSeatClassNets([
+      {
+        buy: [
+          row('A', '机构专用', 300),
+          row('A', HOT, 200),
+          row('A', LHASA, 900),
+          row('A', '沪股通专用', 900),
+          row('A', '某某证券普通营业部', 900),
+        ],
+        sell: [row('A', '机构专用', 100), row('A', HOT, 50)],
+      },
+    ])
+    expect(nets.get('A')).toEqual({ instBuy: 300, instSell: 100, instNet: 200, hotBuy: 200, hotSell: 50, hotNet: 150 })
+  })
+
+  it('dedupes repeated same-day seat rows and skips non-single-day disclosures, summing across days', () => {
+    const nets = sumSeatClassNets([
+      { buy: [row('A', '机构专用', 100), row('A', '机构专用', 100), row('A', HOT, 999, THREE_DAY)], sell: [] },
+      { buy: [row('A', HOT, 40)], sell: [row('A', HOT, 10)] },
+    ])
+    expect(nets.get('A')).toMatchObject({ instBuy: 100, hotBuy: 40, hotSell: 10, hotNet: 30 })
+  })
+
+  it('keeps only stocks where institutions AND hot money net bought, sorted by instBuy + hotBuy desc', () => {
+    const nets = sumSeatClassNets([
+      {
+        buy: [
+          row('A', '机构专用', 100),
+          row('A', HOT, 100),
+          row('B', '机构专用', 500),
+          row('B', HOT, 300),
+          row('C', '机构专用', 800),
+          row('D', HOT, 800),
+          row('E', '机构专用', 50),
+          row('E', HOT, 400),
+        ],
+        sell: [row('E', HOT, 400)],
+      },
+    ])
+    const stocks = ['A', 'B', 'C', 'D', 'E', 'F'].map((code) => ({ code }))
+    const out = pickResonance(stocks, nets)
+    // C: 无游资；D: 无机构；E: 游资净额 = 0；F: 无席位数据
+    expect(out.map((s) => s.code)).toEqual(['B', 'A'])
+    expect(out[0].resonanceBuyAmt).toBe(800)
+    expect(out[1].resonanceBuyAmt).toBe(200)
   })
 })

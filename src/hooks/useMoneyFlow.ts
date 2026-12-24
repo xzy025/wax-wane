@@ -24,6 +24,17 @@ export interface LhbStock {
   sellSeats: Seat[] // 主要卖出营业部
 }
 
+/** 机游共振个股：机构席位与游资席位都净买入。金额单位：元。 */
+export interface ResonanceStock extends LhbStock {
+  instBuy: number
+  instSell: number
+  instNet: number // 机构席位净买入
+  hotBuy: number
+  hotSell: number
+  hotNet: number // 游资席位净买入
+  resonanceBuyAmt: number // 机构买入 + 游资买入（排序键）
+}
+
 /** 概念出现次数（供筛选 chips）。 */
 export interface ConceptTally {
   name: string
@@ -43,6 +54,7 @@ export interface DragonTigerData {
   windowDates?: string[]
   buy: LhbStock[] // 主力在买（净流入）
   sell: LhbStock[] // 主力在卖（净流出）
+  resonance?: ResonanceStock[] // 机游共振，按 resonanceBuyAmt 降序
   summary: DragonTigerSummary
   concepts: ConceptTally[]
   lastUpdated: string

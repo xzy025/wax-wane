@@ -147,6 +147,38 @@ describe('dragon-tiger board identity', () => {
     expect(result.current.lastUpdated).toBeNull()
   })
 
+  it('shows 机游共振 between buy and sell, and hides it on the outflow filter', async () => {
+    const stock = {
+      code: '600000', name: '浦发银行', close: 10, changePct: 1, netAmt: 60, buyAmt: 100, sellAmt: 40,
+      dealAmt: 140, days: 1, reason: '日换手率', concepts: ['银行'], buySeats: [], sellSeats: [],
+    }
+    const board = {
+      ...emptyBoard,
+      buy: [stock],
+      sell: [{ ...stock, code: '000001', name: '平安银行', netAmt: -20 }],
+      resonance: [{
+        ...stock, instBuy: 80, instSell: 10, instNet: 70, hotBuy: 50, hotSell: 5, hotNet: 45, resonanceBuyAmt: 130,
+      }],
+      summary: { inflowCount: 1, outflowCount: 1, totalInflow: 60, totalOutflow: 20 },
+    }
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/dates')) return response({ dates: [today] })
+      return response(board)
+    })
+    const user = userEvent.setup()
+    render(<MoneyFlowView t={t} language="en" />)
+    expect(await screen.findByText(t.moneyflow.resonanceTitle)).toBeInTheDocument()
+    expect(screen.getByText(t.moneyflow.resonanceBuy)).toBeInTheDocument()
+    expect(screen.getByText(t.moneyflow.instNet)).toBeInTheDocument()
+    expect(screen.getByText(t.moneyflow.hotNet)).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: t.moneyflow.filter.inflow }))
+    expect(screen.getByText(t.moneyflow.resonanceTitle)).toBeInTheDocument()
+    expect(screen.queryByText(t.moneyflow.sellTitle)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: t.moneyflow.filter.outflow }))
+    expect(screen.queryByText(t.moneyflow.resonanceTitle)).not.toBeInTheDocument()
+    expect(screen.getByText(t.moneyflow.sellTitle)).toBeInTheDocument()
+  })
+
   it('drops an obsolete successful response and rejects a mislabeled window', async () => {
     const late = pending()
     fetchMock.mockReturnValueOnce(late.promise).mockResolvedValueOnce(response(emptyBoard))

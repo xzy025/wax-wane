@@ -1009,7 +1009,7 @@ p {
   gap: 6px;
 }
 
-/* 买/卖 两列板 */
+/* 买/卖 两列板；显示买入侧时加「机游共振」为三列 */
 .dt-board {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1020,6 +1020,21 @@ p {
   .dt-board {
     grid-template-columns: 1fr;
   }
+}
+@media (min-width: 921px) {
+  .dt-board.cols-1 {
+    grid-template-columns: 1fr;
+  }
+  .dt-board.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.dt-resonance {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.dt-resonance-buy b {
+  font-weight: 800;
 }
 .dt-col {
   display: flex;
@@ -1153,6 +1168,7 @@ p {
 }
 .dt-seat b {
   font-weight: 800;
+  white-space: nowrap;
 }
 
 /* 卡片底部：概念标签 + 行情链接 */
