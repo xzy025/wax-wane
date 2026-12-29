@@ -143,4 +143,16 @@ describe('MarketDatePicker', () => {
     )
     expect(todayDay).toBeDefined()
   })
+
+  it('closes popup when mobile backdrop is clicked', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<MarketDatePicker {...makeProps()} />)
+    await user.click(screen.getByRole('button', { name: '2026-05-26' }))
+    expect(screen.getByText(/2026.*5.*月/)).toBeInTheDocument()
+
+    const backdrop = container.querySelector('.date-picker-backdrop') as HTMLElement
+    expect(backdrop).not.toBeNull()
+    await user.click(backdrop)
+    expect(screen.queryByText(/2026.*5.*月/)).not.toBeInTheDocument()
+  })
 })

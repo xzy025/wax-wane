@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import {
   ChartBar,
@@ -24,6 +24,7 @@ import { useRagSync } from './hooks/useRagSync'
 import { useGraphSync } from './hooks/useGraphSync'
 import SegmentedControl from './components/SegmentedControl'
 import { getLastTradingDay } from './components/MarketDatePicker'
+import { MobileHeader, MobileNavSheet, MobileTabBar } from './components/MobileNav'
 import ErrorBoundary from './components/ErrorBoundary'
 import { invalidateLiveBanners } from './utils/marketHistory'
 import { fetchWithTimeout } from './utils/fetchWithTimeout'
@@ -71,14 +72,18 @@ const navSections = [
 const translations: Record<string, Translation> = { zh, en }
 
 function AppLayout() {
-  const [language, setLanguage] = useState('zh')
+  const [language, setLanguage] = useState<'zh' | 'en'>('zh')
   const [range, setRange] = useState('month')
   const [selectedDate, setSelectedDate] = useState(getLastTradingDay())
   const [refreshKey, setRefreshKey] = useState(0)
+  const [mobileNavPath, setMobileNavPath] = useState<string | null>(null)
+  const shellRef = useRef<HTMLElement>(null)
+  const workspaceRef = useRef<HTMLElement>(null)
   const location = useLocation()
   const t = translations[language]
   const { tradeGroups, storageWarning } = useAppState()
   const [selectedGroupId, setSelectedGroupId] = useState(tradeGroups[0]?.id ?? '')
+  const mobileNavOpen = mobileNavPath === location.pathname
 
   // Auto-sync RAG when trade data changes
   useRagSync()
@@ -96,8 +101,25 @@ function AppLayout() {
     [selectedGroupId, tradeGroups],
   )
 
+  const closeMobileNav = useCallback(() => setMobileNavPath(null), [])
+  const toggleMobileNav = useCallback(
+    () => setMobileNavPath((openPath) => (openPath === location.pathname ? null : location.pathname)),
+    [location.pathname],
+  )
+  const toggleLanguage = useCallback(() => setLanguage((lang) => (lang === 'zh' ? 'en' : 'zh')), [])
+
+  useEffect(() => {
+    if (shellRef.current) shellRef.current.scrollTop = 0
+    if (workspaceRef.current) workspaceRef.current.scrollTop = 0
+    window.scrollTo?.(0, 0)
+  }, [location.pathname])
+
   return (
-    <main className="app-shell" lang={language === 'zh' ? 'zh-CN' : 'en'}>
+    <main
+      ref={shellRef}
+      className={`app-shell ${activeView === 'agent' ? 'app-shell--agent' : ''}`}
+      lang={language === 'zh' ? 'zh-CN' : 'en'}
+    >
       <aside className="sidebar" aria-label="Primary navigation">
         <div className="brand">
           <div className="brand-mark">
@@ -139,31 +161,47 @@ function AppLayout() {
         </div>
       </aside>
 
-      <section className={`workspace ${activeView === 'agent' ? 'workspace-agent' : ''}`}>
+      <MobileHeader
+        title={t.titles[activeView]}
+        language={language}
+        onToggleLanguage={toggleLanguage}
+        navOpen={mobileNavOpen}
+        onToggleNav={toggleMobileNav}
+        t={t}
+      />
+
+      <section
+        ref={workspaceRef}
+        className={`workspace ${activeView === 'agent' ? 'workspace-agent' : ''}`}
+      >
         {activeView !== 'agent' && (
-          <header className="topbar">
-            <div>
+          <header className={`topbar ${activeView === 'dashboard' ? 'topbar--has-range' : ''}`}>
+            <div className="topbar-title-group">
               <p className="eyebrow">{t.appSubtitle}</p>
               <h1>{t.titles[activeView]}</h1>
             </div>
             <div className="topbar-actions">
               {activeView === 'dashboard' && (
-                <SegmentedControl
-                  label={t.range.label}
-                  value={range}
-                  options={['week', 'month', 'quarter', 'year']}
-                  labels={t.range}
-                  onChange={setRange}
-                />
+                <div className="topbar-range-control">
+                  <SegmentedControl
+                    label={t.range.label}
+                    value={range}
+                    options={['week', 'month', 'quarter', 'year']}
+                    labels={t.range}
+                    onChange={setRange}
+                  />
+                </div>
               )}
-              <SegmentedControl
-                label={t.language.label}
-                value={language}
-                options={['zh', 'en']}
-                labels={t.language}
-                onChange={(v) => setLanguage(v as 'zh' | 'en')}
-                icon={<Globe size={17} aria-hidden="true" />}
-              />
+              <div className="topbar-lang-control">
+                <SegmentedControl
+                  label={t.language.label}
+                  value={language}
+                  options={['zh', 'en']}
+                  labels={t.language}
+                  onChange={(v) => setLanguage(v as 'zh' | 'en')}
+                  icon={<Globe size={17} aria-hidden="true" />}
+                />
+              </div>
             </div>
           </header>
         )}
@@ -219,6 +257,24 @@ function AppLayout() {
           </Routes>
         </ErrorBoundary>
       </section>
+
+      <MobileTabBar
+        items={navItems}
+        activeView={activeView}
+        language={language}
+        navOpen={mobileNavOpen}
+        onToggleNav={toggleMobileNav}
+        t={t}
+      />
+
+      <MobileNavSheet
+        open={mobileNavOpen}
+        onClose={closeMobileNav}
+        items={navItems}
+        sections={navSections}
+        language={language}
+        t={t}
+      />
     </main>
   )
 }
