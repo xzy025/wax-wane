@@ -34,3 +34,31 @@ python -B server/scripts/probe_tdx_auction.py --client-ini 'D:\new_tdx64\PYPlugi
 4. 在 09:25 后、09:30 前独立核实交易日期、市场阶段、实际成交价量和金额，另测无成交标的。未核实前保持 final_trade_verified=false。
 
 参考 [官方 SDK](https://pypi.org/project/tdxaidata/) 和 [批量集合竞价](https://help.tdx.com.cn/quant/docs/markdown/mindoc-1hjbidnohpjn4/mindoc-1hlsf010md5gg.html)。
+
+## 选择性导出 09:15 和 09:20 样本
+
+独立脚本 `server/scripts/capture_tdx_auction.py` 将指定股票的竞价时序导出为只读研究样本。它只调用一次早盘曲线接口，不调用当前成交快照。运行会消耗通达信积分。以下离线测试不访问行情服务。
+
+```powershell
+python -B -m unittest discover -s server/scripts -p 'test_*tdx_auction.py'
+```
+
+将 `--out` 指向与服务端 `AUCTION_RESEARCH_ROOT` 相同的本机绝对路径，使用仓库外的 NTFS 目录。保存路径为 `<根目录>/<YYYY-MM-DD>/0915.json` 或 `0920.json`。脚本先关闭临时文件，再以硬链接原子发布。同一时点已有文件时不会覆盖，也不会发起新请求。需要重新采样时，将新样本导出到另一个目录复核。
+
+历史回放示例（日期为已完成开盘集合竞价的交易日）：
+
+```powershell
+python -B server/scripts/capture_tdx_auction.py --out 'D:\AI\market-data\auction' --phase 0920 --replay 2026-12-28 --client-ini 'D:\new_tdx64\PYPlugins\TdxAiData.ini' 600000.SH 000001.SZ 300750.SZ
+```
+
+Windows 任务计划程序可分别创建两个任务。在“程序或脚本”中填写安装了 SDK 的 Python 解释器绝对路径，“起始于”填写仓库根目录。仅在确认授权与额度后启用。触发器按北京时间设置，示例参数如下。
+
+| 交易日触发时刻 | 添加参数 |
+|---|---|
+| 09:15:15 | `-B server/scripts/capture_tdx_auction.py --out "D:\AI\market-data\auction" --phase 0915 --live --client-ini "D:\new_tdx64\PYPlugins\TdxAiData.ini" 600000.SH 000001.SZ 300750.SZ` |
+| 09:20:15 | `-B server/scripts/capture_tdx_auction.py --out "D:\AI\market-data\auction" --phase 0920 --live --client-ini "D:\new_tdx64\PYPlugins\TdxAiData.ini" 600000.SH 000001.SZ 300750.SZ` |
+
+- 时间按北京时间判断。实采要求发起和接收都在目标时点后的首分钟内，回放要求目标日 09:25 已过。默认过滤周末。设置任务进程环境变量 `TRADING_CALENDAR_FILE` 指向项目支持的 `cn-trading-calendar-v1` 日历，可防止节假日调用。也可用 `A_SHARE_HOLIDAYS` 传入逗号分隔的休市日期。脚本不自动读取服务端 .env。
+- 每只股票仅取目标整点起 0 至 10 秒内的首个有效时序点。输出的 `time` 是行情时间，`capturedAt` 是收到响应的时间。原始接口通常只返回时分秒，日期依据请求参数，有日期证据冲突时舍弃该票，无法单凭样本证明上游没有错日。
+- `volume` 和 `leaveQty` 保留供应商原始数值及符号，未核定单位和方向，不换算买卖金额。文件记录 `mode` 为 `live` 或 `replay`，不推送消息，也不生成 09:25 终值。
+- 退出码 0 表示全部请求代码有样本，3 表示已发布部分样本，1 表示未发布，2 表示命令行参数有误。样本覆盖率只针对请求的股票。未开启自动重试，避免连续消耗积分。

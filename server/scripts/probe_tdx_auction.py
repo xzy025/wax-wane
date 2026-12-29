@@ -64,6 +64,28 @@ def inspect_curve(record):
             "offset_seconds": offsets, "has_092500_tick": seconds("092500") in points}
 
 
+def inspect_window(record, phase, date):
+    """Expose only the first matching raw tick, without assigning direction or units."""
+    summary = inspect_curve(record)
+    if "offset_seconds" not in summary:
+        return summary
+    # The four normal fields contain only wall-clock times. Reject conflicting
+    # date evidence if a vendor build adds it to the response.
+    for key in ("Date", "HQDate"):
+        if key in record:
+            values = record[key] if isinstance(record[key], list) else [record[key]]
+            if not values or any(str(value).replace("-", "") != date for value in values):
+                return {"status": "wrong_date"}
+    offset = summary["offset_seconds"][phase + "00"]
+    if offset is None:
+        return {"status": "missing_window"}
+    stamp = phase + f"{offset:02d}"
+    i = record["Time"].index(stamp)
+    return {"status": "sampled", "last": summary["last"],
+            "point": {"time": stamp, "price": number(record["Price"][i]),
+                      "volume": number(record["Volume"][i]), "leaveQty": number(record["LeaveQty"][i])}}
+
+
 def inspect_snapshot(record):
     if not record:
         return {"status": "empty"}
@@ -81,9 +103,9 @@ def query(kind, date, codes):
     with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         from tdxaidata import tqs
         started = time.perf_counter()
-        if kind == "curve":
+        if kind in ("curve", "0915", "0920"):
             data = tqs.get_call_auction_batch(stock_list=codes, field_list=FIELDS, type=1, date=date)
-            check = inspect_curve
+            check = inspect_curve if kind == "curve" else lambda row: inspect_window(row, kind, date)
         else:
             data = tqs.get_market_snapshot_batch(stock_list=codes)
             check = inspect_snapshot
@@ -138,7 +160,7 @@ def probe(kind, date, codes, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("curve", "snapshot"), help=argparse.SUPPRESS)
+    parser.add_argument("--worker", choices=("curve", "snapshot", "0915", "0920"), help=argparse.SUPPRESS)
     parser.add_argument("--client-ini", help="Windows client INI path, never pass a token")
     parser.add_argument("--curve-only", action="store_true", help="Skip the current snapshot request")
     parser.add_argument("date", help="Curve date YYYYMMDD. Snapshot is always current.")

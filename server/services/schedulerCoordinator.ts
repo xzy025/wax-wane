@@ -1,3 +1,4 @@
+import { runAuctionResearchTick } from './auctionResearchPush'
 import { defaultCheckpointHandlers } from './checkpointHandlers'
 import { runRelayCaptureTick } from './relayDaily'
 import {
@@ -26,6 +27,7 @@ export interface SchedulerCoordinatorJobs {
   /** 盘后五类复盘/连板/晋级归档；可选以兼容已有测试与外部注入。 */
   settlement?: SchedulerJob
   relayCapture?: SchedulerJob
+  auctionResearch?: SchedulerJob
 }
 
 export interface SchedulerCoordinatorOptions {
@@ -103,6 +105,7 @@ function defaultJobs(handlers: CheckpointHandlers): SchedulerCoordinatorJobs {
     },
     settlement: (nowMs) => runSettledArchiveSchedulerTick(nowMs),
     relayCapture: runRelayCaptureTick,
+    auctionResearch: runAuctionResearchTick,
   }
 }
 

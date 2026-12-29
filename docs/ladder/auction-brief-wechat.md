@@ -60,3 +60,18 @@ Get-ScheduledTaskInfo -TaskName 'AshareAuctionBrief'
 
 部分数据源失败时仍发送带覆盖率和警告的规则简报。若9:25冻结快照完全缺失，只发送数据缺失
 告警，不使用9:35累计成交额伪装竞价额。AI超时、失败或输出越界时自动回退规则模板。
+
+## 只读竞价研究面板和独立推送
+
+这组功能独立于原来的 09:28 和 09:35 简报。开发分支的 server/.env 里填写以下配置，交换目录必须是仓库外的本机绝对路径。
+
+```dotenv
+AUCTION_RESEARCH_ROOT=D:/AI/market-data/auction
+AUCTION_RESEARCH_PUSH_ENABLED=false
+```
+
+1. 参照 [WorkBuddy 提示词](workbuddy-auction.md) 导出金额榜。校验命令不提供第三个输出目录时仅检查，提供目录才发布。原始输入包含每页 meta 和 data，程序要求所有页总数一致、页码连续、列日期准确、代码不重复。分页覆盖以供应商声明为准。金额榜没有价格与数量时，网页会标明缺少价量。不能据此判定零成交或交易失败。
+2. 正式目录按交易日分层。每日最终文件为 YYYY-MM-DD/0925.json，版本 1，source 为 workbuddy-tdx-mcp，phase 为 0925，date 为交易日，capturedAt 为实际取得时间（含时区）。scope 支持 sample、top100、market。total、pageSize 是数字。pages 中每项包含从 1 开始的 page 及 rows。每行有字符串 code、name 和原始日期列 开盘金额&lt;br&gt;YYYY.MM.DD0#。逐股对表时另提供 open、openDate、竞价量&lt;br&gt;YYYY.MM.DD0#，分别为元、交易日和手，计算至分校验。09:15 和 09:20 的采集方式见 [通达信脚本说明](../auction-tdx-probe.md)。
+3. 在对应工作区启动本机服务，打开「连板天梯」单日模式的「集合竞价」。最新视图每 30 秒刷新，选定历史日期可手动刷新。本机接口 GET /api/relay/auction-research 支持 date=YYYY-MM-DD。若已配置 RELAY_HISTORY_ROOT，使用该工作区已采集的五数缓存关联昨日涨停和炸板名单。回放资料不升级交易资格。
+4. 仅在准备实际发送时，配置 SERVERCHAN_SEND_KEY 并将 AUCTION_RESEARCH_PUSH_ENABLED 设为 true，再重启后端。此开关独立于 AUCTION_PUSH_ENABLED。启用两套任务会收到不同的简报。每个交易日北京时间 09:25:15 起至 09:30 前检查当日终值。样本、非正金额、缺页及不足百条的前百榜单不发送。独立目录的试验数据不应接入启用推送的实例。
+5. 后端在 server/data/relay 下以交换目录和交易日记录首次提交。服务商确认仅代表已提交。发送状态不明时先查服务商记录，系统不自行重发。目录内原始材料和 .env 不得提交。服务端校验能发现结构和算术问题，无法证明源文件未经改写，也无法独立核验供应商覆盖范围。
