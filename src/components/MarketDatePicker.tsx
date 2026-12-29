@@ -106,16 +106,20 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t,
     setCalMonth(parseInt(parts[1]) - 1)
   }, [selectedDate])
 
-  // Close on click outside
+  // Close on click/tap outside
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => {
+    const handler = (e: Event) => {
       if (ref.current && !ref.current.contains(e.target as Node)) {
         setOpen(false)
       }
     }
+    document.addEventListener('pointerdown', handler)
     document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    return () => {
+      document.removeEventListener('pointerdown', handler)
+      document.removeEventListener('mousedown', handler)
+    }
   }, [open])
 
   // Close on Escape
@@ -161,7 +165,12 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t,
 
   return (
     <div className="date-picker" ref={ref}>
-      <button className="date-picker-btn" type="button" onClick={() => setOpen(!open)}>
+      <button
+        className="date-picker-btn"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         {formatDisplay(selectedDate)}
       </button>
       <button className="date-picker-refresh" type="button" onClick={onRefresh} title="刷新数据">
@@ -169,7 +178,13 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t,
       </button>
 
       {open && (
-        <div className="date-picker-popup">
+        <>
+          <div
+            className="date-picker-backdrop"
+            aria-hidden="true"
+            onClick={() => setOpen(false)}
+          />
+          <div className="date-picker-popup">
           <div className="date-picker-header">
             <button className="date-picker-nav" type="button" onClick={prevMonth}>
               <CaretLeft size={14} />
@@ -214,7 +229,8 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t,
               )
             })}
           </div>
-        </div>
+          </div>
+        </>
       )}
     </div>
   )
