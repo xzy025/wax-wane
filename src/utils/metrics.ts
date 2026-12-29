@@ -17,17 +17,25 @@ export function computePayoff(closedGroups: readonly TradeGroup[]): number {
 }
 
 export function computeTotalFees(groups: readonly TradeGroup[]): number {
-  return groups.reduce((sum, g) => sum + (g.totalFee ?? 0), 0)
+  return groups.reduce((sum, g) => sum + Math.round((g.totalFee ?? 0) * 100), 0) / 100
+}
+
+/** Do not substitute absolute P&L for missing transaction volume. */
+export function computeFeeRatio(groups: readonly TradeGroup[]): number | null {
+  if (!groups.every((g) => g.turnover !== undefined && g.turnover > 0)) return null
+  const turnover = groups.reduce((sum, g) => sum + (g.turnover ?? 0), 0)
+  return turnover > 0 ? (computeTotalFees(groups) / turnover) * 100 : null
 }
 
 export function computeTotalPnl(closedGroups: readonly TradeGroup[]): number {
-  return closedGroups.reduce((sum, g) => sum + g.pnl, 0)
+  return closedGroups.reduce((sum, g) => sum + Math.round(g.pnl * 100), 0) / 100
 }
 
 export function computeConsecutiveLosses(closedGroups: readonly TradeGroup[]): number {
   let maxStreak = 0
   let current = 0
-  for (const g of closedGroups) {
+  const chronological = [...closedGroups].sort((a, b) => (a.closed ?? '').localeCompare(b.closed ?? ''))
+  for (const g of chronological) {
     if (g.pnl < 0) {
       current++
       maxStreak = Math.max(maxStreak, current)

@@ -9,7 +9,7 @@ import type {
 import { todayShanghai } from '../lib/time'
 import { fetchIndexKline, fetchStockKline, mapLimit } from './ashare'
 import { fetchDailySeatAppearances, fetchTradingDates, type DailySeatAppearance } from './moneyflow'
-import { fetchSeatRankingPool, readSettledLimitUpRoster } from './seatRankingPool'
+import { fetchSeatRankingPool, readSettledLimitUpRoster, validSeatRoster } from './seatRankingPool'
 
 interface LimitUpStock {
   code: string
@@ -113,7 +113,7 @@ export async function seatRankingDates(asOf?: string): Promise<string[]> {
 async function readDay(date: string): Promise<SeatRankingDay | null> {
   try {
     const data = JSON.parse(await readFile(join(cacheDir, `${date}.json`), 'utf8')) as SeatRankingDay
-    return data.date === date && data.version === 1 && Array.isArray(data.stocks) && Array.isArray(data.appearances) ? data : null
+    return data.date === date && data.version === 1 && ['archive:verified-ladder', 'archive:limit-up-pool', 'quicktiny:limit_up_filter'].includes(data.source) && Array.isArray(data.stocks) && Array.isArray(data.appearances) ? data : null
   } catch {
     return null
   }
@@ -134,9 +134,7 @@ async function loadRoster(date: string): Promise<{ stocks: LimitUpStock[]; sourc
 
 async function fillDay(date: string): Promise<void> {
   const { stocks, source } = await loadRoster(date)
-  if (new Set(stocks.map((row) => row.code)).size !== stocks.length || stocks.some((row) => (
-    !/^\d{6}$/.test(row.code) || !row.name || !Number.isInteger(row.consecutiveDays) || row.consecutiveDays < 1
-  ))) throw new Error('涨停池股票代码或连续板数未核')
+  if (!validSeatRoster(stocks)) throw new Error('涨停池股票代码或连续板数未核')
 
   const [buys, sells] = await Promise.all([fetchDailySeatAppearances(date, 'BUY'), fetchDailySeatAppearances(date, 'SELL')])
   const codes = new Set(stocks.map((row) => row.code))

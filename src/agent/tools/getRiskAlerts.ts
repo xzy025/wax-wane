@@ -1,6 +1,6 @@
 import type { AppState } from '../../store'
 import type { ToolModule } from '../types'
-import { computeTotalFees, computeConsecutiveLosses } from '../../utils/metrics'
+import { computeFeeRatio, computeConsecutiveLosses } from '../../utils/metrics'
 
 export const schema = {
   name: 'getRiskAlerts',
@@ -26,8 +26,8 @@ export function execute(_args: Record<string, unknown>, state: AppState): Record
     const longest = openLosers.reduce((a, b) => (a.days > b.days ? a : b))
     alerts.push({
       severity: 'high',
-      title: 'Open losing positions',
-      detail: `${openLosers.length} position(s) losing ${Math.round(totalOpenLoss)} CNY. ${longest.name} held for ${longest.days} days.`,
+      title: 'Realized losses on open cycles',
+      detail: `${openLosers.length} open cycle(s) with realized P&L ${totalOpenLoss.toFixed(2)} CNY. ${longest.name} held for ${longest.days} days.`,
     })
   }
 
@@ -38,15 +38,13 @@ export function execute(_args: Record<string, unknown>, state: AppState): Record
     alerts.push({
       severity: 'medium',
       title: 'Late stop-loss pattern',
-      detail: `${lateStopLoss.length} trade(s) with delayed stop-loss, combined P&L: ${Math.round(loss)} CNY.`,
+      detail: `${lateStopLoss.length} trade(s) with delayed stop-loss, combined P&L: ${loss.toFixed(2)} CNY.`,
     })
   }
 
   // Fee drag
-  const totalFees = computeTotalFees(groups)
-  const totalGross = groups.reduce((s, g) => s + Math.abs(g.pnl) + (g.totalFee ?? 0), 0)
-  const feeRatio = totalGross > 0 ? (totalFees / totalGross) * 100 : 0
-  if (feeRatio > 0.5) {
+  const feeRatio = computeFeeRatio(closedGroups)
+  if (feeRatio !== null && feeRatio > 0.5) {
     alerts.push({
       severity: 'medium',
       title: 'High fee ratio',

@@ -7,6 +7,7 @@
     "start": "tsx index.ts",
     "eval": "tsx eval/runEval.ts",
     "backtest": "tsx backtest/backtestScreener.ts",
+    "backtest:bigbreak": "tsx backtest/backtestBigBreakout.ts",
     "optimize": "tsx backtest/optimize.ts",
     "probe": "tsx scripts/screenerProbe.ts",
     "probe:pullback": "tsx scripts/pullbackProbe.ts",
@@ -16,8 +17,16 @@
     "probe:kpl": "tsx scripts/kplThemeProbe.ts",
     "probe:feishu": "tsx scripts/probeFeishu.ts",
     "probe:emfetch": "tsx scripts/emFetchProbe.ts",
+    "probe:ifind": "tsx scripts/runIfindCapabilityProbe.ts",
+    "research:relay": "tsx scripts/runRelayResearch.ts",
+    "capture:relay": "tsx scripts/captureRelay.ts",
     "probe:liftban": "tsx scripts/liftBanProbe.ts",
-    "probe:holdernum": "tsx scripts/holderNumProbe.ts"
+    "probe:holdernum": "tsx scripts/holderNumProbe.ts",
+    "probe:lhb-exchange": "tsx scripts/exchangeLhbProbe.ts",
+    "probe:report-pull": "tsx scripts/reportPullProbe.ts",
+    "backfill:us-daily": "tsx scripts/backfillUsDaily.ts",
+    "refresh:settled": "node node_modules/tsx/dist/cli.mjs scripts/settleReview.ts",
+    "calendar:refresh": "tsx scripts/refreshTradingCalendar.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

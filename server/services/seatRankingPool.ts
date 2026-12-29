@@ -20,6 +20,27 @@ function trimStocks(rows: unknown[]): Stock[] {
   })
 }
 
+export function validSeatRoster(stocks: Stock[]) {
+  return stocks.length > 0 && new Set(stocks.map(row => row.code)).size === stocks.length &&
+    stocks.every(row => /^\d{6}$/.test(row.code) && row.name && Number.isInteger(row.consecutiveDays) && row.consecutiveDays >= 1)
+}
+
+export function rosterFromEvidence(archive: Row) {
+  const total = object(archive.ashare)?.limitUpCount
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1) return null
+  if (Array.isArray(archive.limitUpStocks) && archive.limitUpStocks.length === total) {
+    const stocks = trimStocks(archive.limitUpStocks)
+    if (validSeatRoster(stocks)) return { stocks, source: 'archive:limit-up-pool' }
+  }
+  const pool = object(archive.kplLadder)
+  if (pool && pool.source !== 'quicktiny' && pool.date === archive.asof && pool.complete === true &&
+      pool.coverage === 1 && Array.isArray(pool.stocks) && pool.stocks.length === total) {
+    const stocks = trimStocks(pool.stocks)
+    if (validSeatRoster(stocks)) return { stocks, source: 'archive:verified-ladder' }
+  }
+  return null
+}
+
 /** Read a settled date from a local ladder archive when one has been retained. */
 export function readSettledLimitUpRoster(date: string): { stocks: Stock[]; source: string } | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
@@ -31,14 +52,9 @@ export function readSettledLimitUpRoster(date: string): { stocks: Stock[]; sourc
       try {
         const archive = object(JSON.parse(readFileSync(new URL(name, directory), 'utf8')))
         if (archive?.asof !== date || archive.settled !== true) continue
-        const pool = object(archive.kplLadder)
-        if (pool?.date === date && pool.complete === true && pool.coverage === 1 && Array.isArray(pool.stocks) && pool.stocks.length > 0) {
-          return { stocks: trimStocks(pool.stocks), source: `archive:${String(pool.source ?? 'ladder')}` }
-        }
-        const fallback = archive.limitUpStocks
-        if (Array.isArray(fallback) && fallback.length > 0 && fallback.length === object(archive.ashare)?.limitUpCount) {
-          return { stocks: trimStocks(fallback), source: 'archive:limit-up-pool' }
-        }
+        // A complete ladder can still omit first boards. Require a verified full-market count.
+        const roster = rosterFromEvidence(archive)
+        if (roster) return roster
       } catch {
         continue
       }

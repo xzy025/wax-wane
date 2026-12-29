@@ -1,9 +1,26 @@
-// A-share market data fetching from East Money APIs (Sina fallback for limit pools)
+// A-share market data. Ordinary quotes and K-lines prefer Tencent, then Sina.
+// East Money stays the source for limit-up pools and other datasets only it publishes.
 
+import { withDeadline } from '../lib/deadline'
 import { EM_HEADERS, SINA_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
-import { createCache, sessionTtl } from '../lib/cache'
+import { staleSourceQuality } from '../lib/lastGood'
+import { fetchWithProxy } from '../lib/llm'
+import { createCache, createMarketCache, sessionTtl } from '../lib/cache'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
+import {
+  fetchTencentQuotesByCodes,
+  fetchTencentQuotesBySymbols,
+  type TencentSpotQuote,
+} from '../market-data/tencentQuote'
 import { todayShanghai } from '../lib/time'
+import { inSettlementWindow } from './settlementClock'
+import {
+  createComponentQuality,
+  unavailableComponent,
+  type DataComponentQuality,
+} from '../market-data/dataQuality'
+import { buildPointInTimeEvidence, type PointInTimeEvidence } from '../market-data/pointInTime'
 
 // hq.sinajs.cn responds in GBK; decoding it as UTF-8 turns stock names into mojibake.
 let gbkDecoder: InstanceType<typeof TextDecoder> | null | undefined
@@ -18,9 +35,33 @@ function decodeGbk(buf: ArrayBuffer): string {
   return (gbkDecoder ?? new TextDecoder()).decode(buf)
 }
 
+/**
+ * Keep market-data fallbacks bounded for the scheduler. The generic proxy
+ * helper is also used by LLM calls, so its timeout policy must stay local to
+ * this market-data module.
+ */
+async function fetchMarketJson<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8_000,
+): Promise<{ response: Awaited<ReturnType<typeof fetchWithProxy>>; data: T }> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetchWithProxy(url, { ...init, signal: controller.signal })
+    const data = (await response.json()) as T
+    return { response, data }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 // ── Types ──────────────────────────────────────────────────
 
 export interface IndexQuote {
+  dataAsOf?: string | null
+  /** Exchange-local observation from the quote, not a publication timestamp. */
+  quoteTime?: string | null
   code: string
   name: string
   price: number
@@ -65,19 +106,27 @@ export interface VolumeRecord {
 
 export interface AShareData {
   indices: IndexQuote[]
-  limitUpCount: number
-  limitDownCount: number
-  limitUpStocks: LimitStock[]
-  limitDownStocks: LimitStock[]
-  advance: number
-  decline: number
-  flat: number
-  promotionRate: number
-  promotedCount: number
-  promotionTotal: number
-  volumeHistory: VolumeRecord[]
-  /** 沪深两市当日总成交额 (元) = 上证综指 + 深证成指 turnover. 0 if unavailable. */
-  totalTurnover: number
+  limitUpCount: number | null
+  limitDownCount: number | null
+  limitUpStocks: LimitStock[] | null
+  limitDownStocks: LimitStock[] | null
+  advance: number | null
+  decline: number | null
+  flat: number | null
+  promotionRate: number | null
+  promotedCount: number | null
+  promotionTotal: number | null
+  volumeHistory: VolumeRecord[] | null
+  /** 沪深两市当日总成交额 (元) = 上证综指 + 深证成指 turnover; null if unknown. */
+  totalTurnover: number | null
+  quality: {
+    indices: DataComponentQuality
+    breadth: DataComponentQuality
+    limitUp: DataComponentQuality
+    limitDown: DataComponentQuality
+    promotion: DataComponentQuality
+    volume: DataComponentQuality
+  }
 }
 
 // ── Cache (market-aware) ───────────────────────────────────
@@ -85,8 +134,9 @@ export interface AShareData {
 // /api/ashare call fans out to ~10 upstream requests, so a long off-hours TTL
 // is what keeps this review app under the free-API rate limits.
 
-const ashareCache = createCache<AShareData>({
+const ashareCache = createMarketCache<AShareData>({
   name: 'AShare',
+  splitAtClose: true,
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchAShareDataFresh,
 })
@@ -132,6 +182,7 @@ interface EMIndexItem {
   readonly f104?: number // advance count
   readonly f105?: number // decline count
   readonly f106?: number // flat count
+  readonly f124?: number // quote observation, Unix seconds
 }
 
 /** East Money limit pool API response item. */
@@ -170,51 +221,87 @@ function toStr(v: unknown): string {
 
 // ── Fetchers ───────────────────────────────────────────────
 
-async function fetchIndicesAndBreadth(): Promise<{ indices: IndexQuote[]; advance: number; decline: number; flat: number }> {
-  // Try EastMoney first
+interface IndicesAndBreadth {
+  receivedAt: string
+  indices: IndexQuote[]
+  advance: number | null
+  decline: number | null
+  flat: number | null
+  source: 'tencent' | 'sina' | 'eastmoney'
+  breadthSource: string
+  warnings: string[]
+}
+
+function indexQuoteFromTencent(quote: TencentSpotQuote): IndexQuote {
+  return {
+    code: quote.code,
+    dataAsOf: quote.tradeDate,
+    quoteTime: quote.quoteTime,
+    name: quote.name,
+    price: quote.price,
+    changePct: quote.changePct,
+    changeAmt: quote.changeAmt,
+    volume: quote.volumeLots,
+    turnover: quote.turnoverYuan,
+    high: quote.high,
+    low: quote.low,
+    open: quote.open,
+    prevClose: quote.prevClose,
+  }
+}
+
+/** Advance/decline counts are not on the Tencent index quote. East Money's live host supplies them. */
+async function fetchEastMoneyBreadth(): Promise<{ advance: number; decline: number; flat: number } | null> {
+  const fields = 'f12,f104,f105,f106'
+  const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001,0.399001&fields=${fields}`
+  const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
+  if (!res.ok) return null
+  const json = (await res.json()) as { data?: { diff?: Array<{ f12?: string; f104?: number; f105?: number; f106?: number }> } }
+  const diff = json.data?.diff ?? []
+  if (diff.length === 0) return null
+  let advance = 0
+  let decline = 0
+  let flat = 0
+  let matched = 0
+  for (const item of diff) {
+    if (item.f12 !== '000001' && item.f12 !== '399001') continue
+    advance += toNum(item.f104)
+    decline += toNum(item.f105)
+    flat += toNum(item.f106)
+    matched += 1
+  }
+  return matched > 0 ? { advance, decline, flat } : null
+}
+
+async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
   try {
-    const fields = 'f2,f3,f4,f5,f6,f12,f14,f15,f16,f17,f18,f104,f105,f106'
-    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001,0.399001,0.399006&fields=${fields}`
-    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
-
-    if (res.ok) {
-      const json = (await res.json()) as any
-      const diff = (json?.data?.diff ?? []) as EMIndexItem[]
-      if (diff.length > 0) {
-        const indices: IndexQuote[] = []
-        let advance = 0
-        let decline = 0
-        let flat = 0
-
-        for (const item of diff) {
-          const code = toStr(item.f12)
-          if (['000001', '399001', '399006'].includes(code)) {
-            indices.push({
-              code,
-              name: toStr(item.f14),
-              price: toNum(item.f2),
-              changePct: toNum(item.f3),
-              changeAmt: toNum(item.f4),
-              volume: toNum(item.f5),
-              turnover: toNum(item.f6),
-              high: toNum(item.f15),
-              low: toNum(item.f16),
-              open: toNum(item.f17),
-              prevClose: toNum(item.f18),
-            })
-          }
-          if (code === '000001' || code === '399001') {
-            advance += toNum(item.f104)
-            decline += toNum(item.f105)
-            flat += toNum(item.f106)
-          }
-        }
-
-        if (indices.length > 0) return { indices, advance, decline, flat }
+    const quotes = await fetchTencentQuotesBySymbols(['sh000001', 'sz399001', 'sz399006'])
+    const indices = quotes
+      .filter((quote) => ['000001', '399001', '399006'].includes(quote.code) && quote.price > 0)
+      .map(indexQuoteFromTencent)
+    if (indices.length > 0) {
+      const receivedAt = new Date().toISOString()
+      let breadth: { advance: number; decline: number; flat: number } | null = null
+      try {
+        // Breadth is optional. A hung East Money ulist must not hide index quotes
+        // that Tencent already returned.
+        breadth = await withDeadline(fetchEastMoneyBreadth(), 3_000, 'A-share breadth')
+      } catch {
+        breadth = null
+      }
+      return {
+        indices,
+        receivedAt,
+        advance: breadth?.advance ?? null,
+        decline: breadth?.decline ?? null,
+        flat: breadth?.flat ?? null,
+        source: 'tencent',
+        breadthSource: breadth ? 'eastmoney' : 'tencent',
+        warnings: breadth ? [] : ['腾讯指数行情不含涨跌家数'],
       }
     }
   } catch {
-    // Fall through to Sina
+    // Fall through to Sina, then East Money.
   }
 
   // Fallback: Sina API
@@ -222,7 +309,7 @@ async function fetchIndicesAndBreadth(): Promise<{ indices: IndexQuote[]; advanc
     const sinaUrl = 'https://hq.sinajs.cn/list=sh000001,sz399001,sz399006'
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(sinaUrl, {
+    const res = await fetchWithProxy(sinaUrl, {
       headers: { ...SINA_HEADERS, Referer: 'https://finance.sina.com.cn/' },
       signal: controller.signal,
     })
@@ -259,6 +346,8 @@ async function fetchIndicesAndBreadth(): Promise<{ indices: IndexQuote[]; advanc
 
         indices.push({
           code: meta.code,
+          dataAsOf: /^\d{4}-\d{2}-\d{2}$/.test(parts[30] ?? '') ? parts[30] : null,
+          quoteTime: parts[31] ?? null,
           name: meta.name,
           price,
           changePct: prevClose ? ((price - prevClose) / prevClose) * 100 : 0,
@@ -272,26 +361,103 @@ async function fetchIndicesAndBreadth(): Promise<{ indices: IndexQuote[]; advanc
         })
       }
 
-      if (indices.length > 0) return { indices, advance: 0, decline: 0, flat: 0 }
+      if (indices.length > 0) {
+        return {
+          indices,
+          receivedAt: new Date().toISOString(),
+          advance: null,
+          decline: null,
+          flat: null,
+          source: 'sina',
+          breadthSource: 'sina',
+          warnings: ['Sina index fallback does not provide market breadth'],
+        }
+      }
     }
   } catch {
-    // Both failed
+    // Fall through to East Money.
   }
 
-  return { indices: [], advance: 0, decline: 0, flat: 0 }
+  // Last resort. push2 only: the delayed mirror is not used for live index quotes.
+  try {
+    const fields = 'f2,f3,f4,f5,f6,f12,f14,f15,f16,f17,f18,f104,f105,f106,f124'
+    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001,0.399001,0.399006&fields=${fields}`
+    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
+
+    if (res.ok) {
+      const json = (await res.json()) as any
+      const diff = (json?.data?.diff ?? []) as EMIndexItem[]
+      if (diff.length > 0) {
+        const indices: IndexQuote[] = []
+        let advance = 0
+        let decline = 0
+        let flat = 0
+
+        for (const item of diff) {
+          const code = toStr(item.f12)
+          if (['000001', '399001', '399006'].includes(code)) {
+            const observed = typeof item.f124 === 'number' && Number.isSafeInteger(item.f124) &&
+              item.f124 > 0 && item.f124 < 10_000_000_000
+              ? new Date(item.f124 * 1000 + 8 * 3600_000).toISOString() : null
+            indices.push({
+              dataAsOf: observed?.slice(0, 10) ?? null,
+              quoteTime: observed?.slice(11, 19) ?? null,
+              code,
+              name: toStr(item.f14),
+              price: toNum(item.f2),
+              changePct: toNum(item.f3),
+              changeAmt: toNum(item.f4),
+              volume: toNum(item.f5),
+              turnover: toNum(item.f6),
+              high: toNum(item.f15),
+              low: toNum(item.f16),
+              open: toNum(item.f17),
+              prevClose: toNum(item.f18),
+            })
+          }
+          if (code === '000001' || code === '399001') {
+            advance += toNum(item.f104)
+            decline += toNum(item.f105)
+            flat += toNum(item.f106)
+          }
+        }
+
+        if (indices.length > 0) {
+          return {
+            indices,
+            receivedAt: new Date().toISOString(),
+            advance,
+            decline,
+            flat,
+            source: 'eastmoney',
+            breadthSource: 'eastmoney',
+            warnings: ['source-fallback:tencent/sina->eastmoney'],
+          }
+        }
+      }
+    }
+  } catch {
+    // All three index sources failed.
+  }
+
+  throw new Error('A 股指数与市场宽度均不可用')
 }
 
 async function fetchLimitPool(type: 'up' | 'down'): Promise<{ count: number; stocks: LimitStock[] }> {
   const endpoint = type === 'up' ? 'getTopicZTPool' : 'getTopicDTPool'
+  // 这两个行情端点此前的 _ 参数只是客户端缓存破坏戳，不代表数据查询时点。
+  // 移除该戳让同日同口径请求使用统一传输缓存；保留 date，不合并不同交易日。
   // 日期参数必须是上海口径:本地 getter 在非 UTC+8 进程(如沙箱 TZ=LA)会取错日。
   const date = todayShanghai().replace(/-/g, '')
-  const url = `https://push2ex.eastmoney.com/${endpoint}?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}&_=${Date.now()}`
+  const url = `https://push2ex.eastmoney.com/${endpoint}?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
   const res = await emFetch(url, { headers: EM_HEADERS })
   if (!res.ok) throw new Error(`East Money ${endpoint}: ${res.status}`)
   const json = (await res.json()) as any
 
-  const pool = (json?.data?.pool ?? []) as EMLimitPoolItem[]
-  const count = toNum(json?.data?.tc) || pool.length
+  const payload = json?.data
+  if (!payload || !Array.isArray(payload.pool)) throw new Error(`East Money ${endpoint}: payload missing pool`)
+  const pool = payload.pool as EMLimitPoolItem[]
+  const count = typeof payload.tc === 'number' && Number.isFinite(payload.tc) ? payload.tc : pool.length
   const stocks: LimitStock[] = pool.map((item) => ({
     code: toStr(item.c),
     name: toStr(item.n),
@@ -309,12 +475,37 @@ async function fetchLimitPool(type: 'up' | 'down'): Promise<{ count: number; sto
   return { count, stocks }
 }
 
+/**
+ * Fallback snapshot for the intraday first-board scanner.
+ *
+ * This deliberately exposes only the East Money limit-up pool. It is not
+ * presented as a KPL-equivalent feed: fields that East Money does not provide
+ * (themes, seal amount, amplitude) remain unavailable and the caller marks
+ * the resulting observation as degraded.
+ */
+export interface EastMoneyLimitUpPoolSnapshot {
+  date: string
+  stocks: LimitStock[]
+  capturedAt: string
+  source: 'eastmoney-limit-pool'
+}
+
+export async function fetchEastMoneyLimitUpPoolForLadder(): Promise<EastMoneyLimitUpPoolSnapshot> {
+  return {
+    date: todayShanghai(),
+    stocks: (await fetchLimitPool('up')).stocks,
+    capturedAt: new Date().toISOString(),
+    source: 'eastmoney-limit-pool',
+  }
+}
+
 // ── Sina fallback for limit-up/limit-down ───────────────────
 
 interface SinaStock {
   code: string
   name: string
   trade: string
+  settlement?: string
   changepercent: number
   volume: number
   amount: number
@@ -322,26 +513,25 @@ interface SinaStock {
   turnoverratio: number
 }
 
-function isLimitUp(changePct: number, code: string): boolean {
-  // ChiNext (300xxx, 301xxx) and STAR (688xxx) have 20% limit
-  // Main board (others) has 10% limit
-  // New stocks (N prefix) have no limit on first day
-  if (code.startsWith('300') || code.startsWith('301') || code.startsWith('688')) {
-    return changePct >= 19.9
-  }
-  return changePct >= 9.9
+export function isSinaStockAtLimit(
+  stock: Pick<SinaStock, 'code' | 'name' | 'trade' | 'settlement'>,
+  direction: 'up' | 'down',
+): boolean {
+  if (/^(N|C)/i.test(stock.name)) return false
+  const previousClose = Number(stock.settlement)
+  const price = Number(stock.trade)
+  if (!(previousClose > 0) || !(price > 0) || !Number.isFinite(price) || !Number.isFinite(previousClose)) return false
+  const pct = isBeijingStockCode(stock.code) ? 30
+    : /^(300|301|688)/.test(stock.code) ? 20 : 10
+  // Provider percentages are rounded. Compare exchange price ticks instead;
+  // e.g. 71.20 / 64.77 (+9.927%) is below the actual upper limit of 71.25.
+  const previousCents = Math.round(previousClose * 100)
+  const limitCents = Math.round(previousCents * (100 + (direction === 'up' ? pct : -pct)) / 100)
+  return Math.abs(price * 100 - limitCents) < 0.000001
 }
 
-function isLimitDown(changePct: number, code: string): boolean {
-  if (code.startsWith('300') || code.startsWith('301') || code.startsWith('688')) {
-    return changePct <= -19.9
-  }
-  return changePct <= -9.9
-}
-
-async function fetchSinaLimitPool(direction: 'up' | 'down'): Promise<{ count: number; stocks: LimitStock[] }> {
+export async function fetchSinaLimitPool(direction: 'up' | 'down'): Promise<{ count: number; stocks: LimitStock[] }> {
   const asc = direction === 'up' ? 0 : 1
-  const limitFn = direction === 'up' ? isLimitUp : isLimitDown
   const PAGE_SIZE = 100
   const MAX_PAGES = 30
 
@@ -350,20 +540,19 @@ async function fetchSinaLimitPool(direction: 'up' | 'down'): Promise<{ count: nu
 
   for (let page = 1; page <= MAX_PAGES; page++) {
     const url = `https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${page}&num=${PAGE_SIZE}&sort=changepercent&asc=${asc}&node=hs_a&symbol=&_s_r_a=srt`
-    const res = await fetch(url, { headers: SINA_HEADERS })
+    const { response: res, data } = await fetchMarketJson<SinaStock[]>(url, {
+      headers: SINA_HEADERS,
+    })
     if (!res.ok) throw new Error(`Sina limit pool: ${res.status}`)
 
-    const data: SinaStock[] = (await res.json()) as any
     if (!Array.isArray(data) || data.length === 0) break
 
-    let hitLimit = false
     for (const item of data) {
       if (item.changepercent === 0) continue
       // Skip new stocks (N prefix) - they have no price limit
       if (item.name.startsWith('N')) continue
 
-      if (limitFn(item.changepercent, item.code)) {
-        hitLimit = true
+      if (isSinaStockAtLimit(item, direction)) {
         totalCount++
         if (stocks.length < 50) {
           stocks.push({
@@ -383,13 +572,58 @@ async function fetchSinaLimitPool(direction: 'up' | 'down'): Promise<{ count: nu
       }
     }
 
-    // If this page has no limit stocks, no need to check further
-    if (!hitLimit) break
+    // A page without exact hits may still precede lower-percentage sealed
+    // stocks (price-tick rounding). Stop once sorted prices cross zero.
+    if (data.some((item) => direction === 'up' ? item.changepercent <= 0 : item.changepercent >= 0)) break
     // If we got fewer than PAGE_SIZE results, we've reached the end
     if (data.length < PAGE_SIZE) break
   }
 
   return { count: totalCount, stocks }
+}
+
+interface SourcedLimitPool {
+  data: { count: number; stocks: LimitStock[] }
+  source: 'eastmoney' | 'sina'
+  warnings: string[]
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function fetchLimitPoolWithFallback(direction: 'up' | 'down'): Promise<SourcedLimitPool> {
+  try {
+    return {
+      data: await withDeadline(fetchLimitPool(direction), 4_000, `East Money limit-${direction}`),
+      source: 'eastmoney',
+      warnings: [],
+    }
+  } catch (eastMoneyError) {
+    try {
+      return {
+        data: await withDeadline(fetchSinaLimitPool(direction), 4_000, `Sina limit-${direction}`),
+        source: 'sina',
+        warnings: [`East Money limit-${direction} unavailable: ${errorMessage(eastMoneyError)}`],
+      }
+    } catch (sinaError) {
+      throw new Error(
+        `A 股${direction === 'up' ? '涨停' : '跌停'}池不可用：East Money ${errorMessage(eastMoneyError)}；Sina ${errorMessage(sinaError)}`,
+        { cause: sinaError },
+      )
+    }
+  }
+}
+
+/** Limit-up names for surfaces that must not wait on the full A-share bundle. */
+export async function fetchLimitUpStocksForDisplay(): Promise<LimitStock[] | null> {
+  try {
+    const pool = await withDeadline(fetchLimitPoolWithFallback('up'), 5_000, 'display limit-up')
+    return pool.data.stocks
+  } catch (err) {
+    console.warn('[AShare] limit-up pool unavailable:', err instanceof Error ? err.message : err)
+    return null
+  }
 }
 
 // ── Date helper ─────────────────────────────────────────
@@ -412,13 +646,11 @@ async function fetchPromotionRate(): Promise<{ rate: number; promoted: number; t
   const todayStr = getRecentTradingDay(0)
   const yesterdayStr = getRecentTradingDay(1)
 
-  const [todayRes, yesterdayRes] = await Promise.allSettled([
+  const [todayPool, yesterdayPool] = await Promise.all([
     fetchLimitPoolRaw(todayStr),
     fetchLimitPoolRaw(yesterdayStr),
   ])
-
-  const todayPool = todayRes.status === 'fulfilled' ? todayRes.value : []
-  const yesterdayTotal = yesterdayRes.status === 'fulfilled' ? yesterdayRes.value.length : 0
+  const yesterdayTotal = yesterdayPool.length
 
   if (yesterdayTotal === 0) return { rate: 0, promoted: 0, total: 0 }
 
@@ -430,11 +662,12 @@ async function fetchPromotionRate(): Promise<{ rate: number; promoted: number; t
 }
 
 async function fetchLimitPoolRaw(date: string): Promise<LimitStock[]> {
-  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}&_=${Date.now()}`
+  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
   const res = await emFetch(url, { headers: EM_HEADERS })
-  if (!res.ok) return []
+  if (!res.ok) throw new Error(`East Money promotion pool: ${res.status}`)
   const json = (await res.json()) as any
-  const pool = (json?.data?.pool ?? []) as EMLimitPoolItem[]
+  if (!json?.data || !Array.isArray(json.data.pool)) throw new Error('East Money promotion pool: payload missing pool')
+  const pool = json.data.pool as EMLimitPoolItem[]
   return pool.map((item) => ({
     code: toStr(item.c),
     name: toStr(item.n),
@@ -521,17 +754,13 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
   return results
 }
 
-/** Fetch a stock's daily highs (front-adjusted, oldest→newest) from EM kline. */
+/** Fetch a stock's daily highs (front-adjusted, oldest→newest) from the ordinary K-line path. */
 async function fetchKlineHighs(secid: string, lmt: number = HIGHS_KLINE_LMT): Promise<number[]> {
-  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=1&end=20500101&lmt=${lmt}`
+  const code = secid.split('.')[1] ?? ''
+  if (!/^\d{6}$/.test(code)) return []
   try {
-    const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: HIGHS_KLINE_TIMEOUT })
-    if (!res.ok) return []
-    const json = (await res.json()) as any
-    const klines = json?.data?.klines as string[] | undefined
-    if (!Array.isArray(klines)) return []
-    // kline line: date,open,close,high,low,volume,turnover → high = index 3
-    return klines.map((line) => parseFloat(line.split(',')[3]) || 0).filter((h) => h > 0)
+    const result = await fetchStockKline(code, 101, lmt, { timeoutMs: HIGHS_KLINE_TIMEOUT })
+    return result.klines.map((bar) => bar.high).filter((high) => high > 0)
   } catch {
     return []
   }
@@ -614,6 +843,45 @@ const INDEX_SECIDS: Record<string, string> = {
 }
 
 export async function fetchIndexTrends(code: string): Promise<{ name: string; trends: TrendPoint[] }> {
+  const mapped = INDEX_SECIDS[code]
+  const symbol = mapped
+    ? `${mapped.startsWith('1.') ? 'sh' : 'sz'}${code}`
+    : (code.startsWith('6') ? `sh${code}` : `sz${code}`)
+  try {
+    const tcRes = await fetchWithProxy(
+      `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${symbol}`,
+      { headers: { ...SINA_HEADERS, Referer: 'https://gu.qq.com/' }, signal: AbortSignal.timeout(8_000) },
+    )
+    if (tcRes.ok) {
+      const json = (await tcRes.json()) as any
+      const node = json?.data?.[symbol]
+      const rows = node?.data?.data as string[] | undefined
+      const dateRaw = String(node?.data?.date ?? '')
+      const date = /^\d{8}$/.test(dateRaw)
+        ? `${dateRaw.slice(0, 4)}-${dateRaw.slice(4, 6)}-${dateRaw.slice(6, 8)}`
+        : ''
+      const name = toStr(node?.qt?.[symbol]?.[1])
+      const trends: TrendPoint[] = []
+      for (const line of rows ?? []) {
+        const [hhmm, priceRaw, volumeRaw, amountRaw] = line.split(' ')
+        const price = parseFloat(priceRaw) || 0
+        const volume = parseFloat(volumeRaw) || 0
+        const amount = parseFloat(amountRaw) || 0
+        if (!(price > 0) || !hhmm) continue
+        const average = volume > 0 ? amount / (volume * 100) : price
+        trends.push({
+          time: hhmm.length === 4 ? `${date} ${hhmm.slice(0, 2)}:${hhmm.slice(2)}`.trim() : hhmm,
+          price,
+          volume,
+          avgPrice: average > price * 0.5 && average < price * 1.5 ? average : price,
+        })
+      }
+      if (trends.length > 0) return { name, trends }
+    }
+  } catch {
+    // East Money realtime trends are the last resort. The delayed mirror is not used.
+  }
+
   const secid = INDEX_SECIDS[code] ?? (code.startsWith('6') ? `1.${code}` : `0.${code}`)
   const url = `https://push2.eastmoney.com/api/qt/stock/trends2/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58`
   const res = await emFetch(url, { headers: EM_HEADERS })
@@ -660,14 +928,40 @@ export interface StockQuote {
   pe: number
 }
 
+function stockQuoteFromTencent(stockCode: string, quote: TencentSpotQuote): StockQuote {
+  return {
+    code: stockCode,
+    name: quote.name,
+    price: quote.price,
+    changePct: quote.changePct,
+    changeAmt: quote.changeAmt,
+    volume: quote.volumeLots * 100,
+    turnover: quote.turnoverYuan,
+    high: quote.high,
+    low: quote.low,
+    open: quote.open,
+    prevClose: quote.prevClose,
+    marketCap: quote.marketCapYuan ?? 0,
+    pe: quote.pe ?? 0,
+  }
+}
+
 export async function fetchStockQuote(stockCode: string): Promise<StockQuote | null> {
-  // Try Sina API first (more reliable)
+  try {
+    const quotes = await fetchTencentQuotesByCodes([stockCode])
+    const quote = quotes.find((item) => item.code === stockCode && item.price > 0)
+    if (quote) return stockQuoteFromTencent(stockCode, quote)
+  } catch {
+    // Fall through to Sina, then East Money.
+  }
+
+  // Sina is the secondary quote source.
   try {
     const symbol = stockCode.startsWith('6') ? `sh${stockCode}` : `sz${stockCode}`
     const url = `https://hq.sinajs.cn/list=${symbol}`
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(url, {
+    const res = await fetchWithProxy(url, {
       headers: { ...SINA_HEADERS, Referer: 'https://finance.sina.com.cn/' },
       signal: controller.signal,
     })
@@ -752,17 +1046,74 @@ export interface KlineBar {
   high: number
   low: number
   volume: number
-  turnover: number
+  /** Transaction value is null when a provider does not expose it. */
+  turnover: number | null
   amplitude: number
   changePct: number
+  provider?: string
+  adjustment?: KlineAdjustment
+  providerAt?: string | null
+  receivedAt?: string
+  settled?: boolean
+  /** Raw unadjusted OHLC, when the provider returns it alongside adjusted bars. */
+  raw?: {
+    open: number
+    close: number
+    high: number
+    low: number
+  } | null
+  adjustmentFactor?: number | null
+}
+
+export type KlineAdjustment = 'raw' | 'qfq' | 'hfq' | 'none' | 'unknown'
+
+/** Beijing Stock Exchange symbols must use the bj market namespace in Sina/Tencent URLs. */
+export function isBeijingStockCode(stockCode: string): boolean {
+  return /^(4|8|920)/.test(stockCode)
+}
+
+export function sinaMarketSymbol(stockCode: string): string {
+  if (stockCode.startsWith('6')) return `sh${stockCode}`
+  if (isBeijingStockCode(stockCode)) return `bj${stockCode}`
+  return `sz${stockCode}`
+}
+
+/**
+ * K-line response metadata is intentionally optional for old fixture callers,
+ * but every production response returned below populates it. Consumers that
+ * need execution labels must require raw + verified metadata explicitly.
+ */
+export interface KlineFetchResult {
+  name: string
+  klines: KlineBar[]
+  provider?: 'eastmoney' | 'tencent' | 'sina' | 'unknown'
+  adjustment?: KlineAdjustment
+  providerAt?: string | null
+  requestedAt?: string
+  receivedAt?: string
+  endpointVersion?: string | null
+  quality?: 'full' | 'partial' | 'degraded' | 'unusable'
+  warnings?: string[]
+  evidence?: PointInTimeEvidence<KlineBar[]>
+  /**
+   * Present on official-close fetches. providerTimePublished stays false:
+   * these endpoints do not supply a per-bar publication time.
+   */
+  seriesObservation?: {
+    receivedAt: string
+    provider: string
+    adjustment: KlineAdjustment
+    providerTimePublished: false
+  }
 }
 
 // ── Per-host circuit breaker for kline sources ────────────────────────────
 // During a batch scan (screener fetches ~600 klines at concurrency 12), when EM
 // or Tencent is down / IP-rate-limited the first failing stock trips a short
 // cooldown so the remaining stocks skip the dead host instead of each paying its
-// round-trip. Preserves 前复权 preference (EM → Tencent); Sina (不复权) is the
-// always-available last resort. Cooldown auto-expires, re-probing the host.
+// round-trip. Ordinary bars prefer 前复权 Tencent, then Sina (不复权). East Money
+// is the last resort and is the only verified source for intraday minutes.
+// Cooldown auto-expires, re-probing the host.
 const KLINE_HOST_COOLDOWN_MS = 60_000
 const klineHostCooldownUntil: Record<string, number> = {}
 function klineHostCooling(host: string): boolean {
@@ -780,16 +1131,73 @@ export async function fetchStockKline(
   stockCode: string,
   period: number = 101, // 101=daily, 102=weekly, 103=monthly
   count: number = 30,
-  options: { adjustedOnly?: boolean } = {},
-): Promise<{ name: string; klines: KlineBar[] }> {
+  options: { adjustment?: KlineAdjustment; timeoutMs?: number; eastmoneyOnly?: boolean; adjustedOnly?: boolean } = {},
+): Promise<KlineFetchResult> {
+  const requestedAt = new Date().toISOString()
+  const adjustment = options.adjustment ?? 'qfq'
+  const upstreamWarnings: string[] = []
+  const response = (
+    name: string,
+    klines: KlineBar[],
+    provider: KlineFetchResult['provider'],
+    actualAdjustment: KlineAdjustment,
+    warnings: string[] = [],
+  ): KlineFetchResult => {
+    // These endpoints expose bar/session dates, not a verified K-line
+    // publication time. Quote timestamps and HTTP Date are not substitutes.
+    warnings = [...upstreamWarnings, ...warnings, `provider-time-unavailable:${provider ?? 'unknown'}`]
+    const endpointVersion = provider === 'tencent'
+      ? 'tencent-fqkline-v1'
+      : provider === 'sina' ? 'sina-get-kline-data-v1' : 'eastmoney-stock-kline-v1'
+    const receivedAt = new Date().toISOString()
+    const enriched = klines.map((bar) => ({
+      ...bar,
+      provider,
+      adjustment: actualAdjustment,
+      providerAt: null,
+      receivedAt,
+      raw:
+        actualAdjustment === 'raw' || actualAdjustment === 'none'
+          ? { open: bar.open, close: bar.close, high: bar.high, low: bar.low }
+          : null,
+      adjustmentFactor: actualAdjustment === 'raw' || actualAdjustment === 'none' ? 1 : null,
+    }))
+    return {
+      name,
+      klines: enriched,
+      provider,
+      adjustment: actualAdjustment,
+      providerAt: null,
+      requestedAt,
+      receivedAt,
+      endpointVersion,
+      quality: warnings.length || (actualAdjustment !== 'raw' && adjustment === 'raw') ? 'degraded' : 'partial',
+      warnings,
+      evidence: buildPointInTimeEvidence({
+        asOfDate: klines.at(-1)?.date.slice(0, 10) ?? todayShanghai(),
+        providerAt: null,
+        requestedAt,
+        receivedAt,
+        decisionAt: receivedAt,
+        provider: provider ?? 'unknown',
+        endpointVersion,
+        adjustment: actualAdjustment,
+        payload: enriched,
+        missingReasons: warnings,
+      }),
+    }
+  }
   const prefix = stockCode.startsWith('6') ? '1' : '0'
   const secid = `${prefix}.${stockCode}`
 
-  // Try EastMoney first (前复权, fqt=1). Skip while cooling down.
-  if (!klineHostCooling('em')) {
+  const tryEastMoney = async (): Promise<KlineFetchResult | null> => {
+    if (klineHostCooling('em')) return null
     try {
-      const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${period}&fqt=1&end=20500101&lmt=${count}`
-      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
+      const fqt = adjustment === 'raw' || adjustment === 'none' ? 0 : adjustment === 'hfq' ? 2 : 1
+      const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${period}&fqt=${fqt}&end=20500101&lmt=${count}`
+      const timeoutMs = Math.min(20_000, Math.max(1000, options.timeoutMs ?? 5000))
+      // This path stamps a fresh observation for PIT consumers, even outside an official-close scan.
+      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs, cache: 'no-store' })
 
       if (res.ok) {
         const json = (await res.json()) as any
@@ -808,44 +1216,47 @@ export async function fetchStockKline(
                 high: parseFloat(parts[3]) || 0,
                 low: parseFloat(parts[4]) || 0,
                 volume: parseFloat(parts[5]) || 0,
-                turnover: parseFloat(parts[6]) || 0,
+                turnover: Number.isFinite(parseFloat(parts[6])) ? parseFloat(parts[6]) : null,
                 amplitude: parseFloat(parts[7]) || 0,
                 changePct: parseFloat(parts[8]) || 0,
               })
             }
           }
           clearKlineHost('em')
-          return { name, klines }
+          return response(name, klines, 'eastmoney', adjustment, options.eastmoneyOnly ? [] : ['source-fallback:tencent/sina->eastmoney'])
         }
       }
-      tripKlineHost('em') // non-ok or empty payload → cool down for the rest of the batch
-    } catch {
+      upstreamWarnings.push(res.ok ? 'eastmoney-empty-payload' : `eastmoney-http:${res.status}`)
+      tripKlineHost('em')
+    } catch (error) {
+      upstreamWarnings.push(`eastmoney-request-failed:${error instanceof Error ? error.name : 'unknown'}`)
       tripKlineHost('em')
     }
+    return null
   }
 
-  // Fallback 1: Tencent fqkline — 前复权(qfq), matches EM fqt=1 basis.
-  // Critical: keeps adjustment consistent so pivot/52w-high/MA口径 stay correct
-  // when EM is rate-limited. (Sina below is 不复权, used only as last resort.)
-  if (!klineHostCooling('tencent')) {
+  if (options.eastmoneyOnly) {
+    return (await tryEastMoney()) ?? response('', [], 'eastmoney', adjustment, ['eastmoney-unavailable-or-cooldown'])
+  }
+
+  // Tencent fqkline is the ordinary 前复权 source. Sina (不复权) is next.
+  // East Money remains the last resort, and the only verified intraday source.
+  if (period >= 101 && !klineHostCooling('tencent')) {
     try {
       const tcPeriod = period === 102 ? 'week' : period === 103 ? 'month' : 'day'
-      const tcSym = stockCode.startsWith('6')
-        ? `sh${stockCode}`
-        : /^[489]/.test(stockCode)
-          ? `bj${stockCode}` // 北交所 43/83/87/88/920…
-          : `sz${stockCode}`
-      const tcUrl = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${tcSym},${tcPeriod},,,${count},qfq`
+      const tcSym = sinaMarketSymbol(stockCode)
+      const tcMode = adjustment === 'raw' || adjustment === 'none' ? '' : adjustment === 'hfq' ? 'hfq' : 'qfq'
+      const tcUrl = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${tcSym},${tcPeriod},,,${count},${tcMode}`
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 5000)
-      const res = await fetch(tcUrl, { headers: SINA_HEADERS, signal: controller.signal })
+      const res = await fetchWithProxy(tcUrl, { headers: SINA_HEADERS, signal: controller.signal })
       clearTimeout(timeout)
 
       if (res.ok) {
         const json = (await res.json()) as any
         const node = json?.data?.[tcSym]
         // qfqday/qfqweek/qfqmonth when adjusted; fall back to plain key if absent.
-        const rows = (node?.[`qfq${tcPeriod}`] ?? (options.adjustedOnly ? undefined : node?.[tcPeriod])) as (string | number)[][] | undefined
+        const rows = (node?.[`${tcMode}${tcPeriod}`] ?? (options.adjustedOnly ? undefined : node?.[tcPeriod])) as (string | number)[][] | undefined
         const name = toStr(node?.qt?.[tcSym]?.[1])
         const klines: KlineBar[] = []
 
@@ -865,13 +1276,16 @@ export async function fetchStockKline(
               high,
               low,
               volume: parseFloat(String(r[5])) || 0,
-              turnover: 0, // Tencent basic row has no turnover
+              turnover: null, // Tencent basic row has no turnover
               amplitude: prevClose ? ((high - low) / prevClose) * 100 : 0,
               changePct: prevClose ? ((close - prevClose) / prevClose) * 100 : 0,
             })
           }
           clearKlineHost('tencent')
-          return { name, klines }
+          const actualAdjustment = tcMode && !node?.[`${tcMode}${tcPeriod}`] ? 'raw' : adjustment
+          return response(name, klines, 'tencent', actualAdjustment, [
+            ...(actualAdjustment !== adjustment ? [`adjustment-fallback:${adjustment}->${actualAdjustment}`] : []),
+          ])
         }
       }
       tripKlineHost('tencent') // non-ok (e.g. 501 rate-limit) or empty → cool down
@@ -880,43 +1294,117 @@ export async function fetchStockKline(
     }
   }
 
-  if (options.adjustedOnly) throw new Error('前复权 K 线不可用')
-  // Fallback 2: Sina API (不复权 — last resort; adjustment basis differs from EM/Tencent)
-  const scale = period === 102 ? 1680 : period === 103 ? 7200 : 240
-  const symbol = stockCode.startsWith('6') ? `sh${stockCode}` : `sz${stockCode}`
-  const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${symbol}&scale=${scale}&ma=no&datalen=${count}`
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 5000)
-  const res = await fetch(url, { headers: SINA_HEADERS, signal: controller.signal })
-  clearTimeout(timeout)
+  // Seat returns require adjusted bars. East Money remains available after Tencent.
+  if (period >= 101 && !options.adjustedOnly) {
+    try {
+      const scale = period === 102 ? 1680 : period === 103 ? 7200 : 240
+      const symbol = sinaMarketSymbol(stockCode)
+      const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${symbol}&scale=${scale}&ma=no&datalen=${count}`
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+      const res = await fetchWithProxy(url, { headers: SINA_HEADERS, signal: controller.signal })
+      clearTimeout(timeout)
 
-  if (!res.ok) throw new Error(`Sina kline failed: ${res.status}`)
-  const data = await res.json() as Array<{ day: string; open: string; high: string; low: string; close: string; volume: string }>
-
-  const klines: KlineBar[] = []
-  if (Array.isArray(data)) {
-    for (let i = 0; i < data.length; i++) {
-      const item = data[i]
-      const open = parseFloat(item.open) || 0
-      const close = parseFloat(item.close) || 0
-      const high = parseFloat(item.high) || 0
-      const low = parseFloat(item.low) || 0
-      const prevClose = i > 0 ? parseFloat(data[i - 1].close) || close : open
-      klines.push({
-        date: item.day,
-        open,
-        close,
-        high,
-        low,
-        volume: parseFloat(item.volume) || 0,
-        turnover: 0, // Sina doesn't provide turnover
-        amplitude: prevClose ? ((high - low) / prevClose) * 100 : 0,
-        changePct: prevClose ? ((close - prevClose) / prevClose) * 100 : 0,
-      })
+      if (res.ok) {
+        const data = await res.json() as Array<{ day: string; open: string; high: string; low: string; close: string; volume: string }>
+        const klines: KlineBar[] = []
+        if (Array.isArray(data)) {
+          for (let i = 0; i < data.length; i++) {
+            const item = data[i]
+            const open = parseFloat(item.open) || 0
+            const close = parseFloat(item.close) || 0
+            const high = parseFloat(item.high) || 0
+            const low = parseFloat(item.low) || 0
+            const prevClose = i > 0 ? parseFloat(data[i - 1].close) || close : open
+            klines.push({
+              date: item.day,
+              open,
+              close,
+              high,
+              low,
+              volume: parseFloat(item.volume) || 0,
+              turnover: null,
+              amplitude: prevClose ? ((high - low) / prevClose) * 100 : 0,
+              changePct: prevClose ? ((close - prevClose) / prevClose) * 100 : 0,
+            })
+          }
+        }
+        if (klines.length > 0) {
+          return response('', klines, 'sina', 'raw', [
+            'source-fallback:tencent->sina',
+            ...(adjustment === 'raw' ? [] : [`adjustment-fallback:${adjustment}->raw`]),
+          ])
+        }
+      }
+      upstreamWarnings.push(res.ok ? 'sina-empty-payload' : `sina-http:${res.status}`)
+    } catch (error) {
+      upstreamWarnings.push(`sina-request-failed:${error instanceof Error ? error.name : 'unknown'}`)
     }
   }
 
-  return { name: '', klines }
+  const eastmoney = await tryEastMoney()
+  if (eastmoney) return eastmoney
+  if (period < 101) throw new Error(`No verified adjusted intraday provider for period ${period}`)
+  throw new Error('Tencent、Sina 与 East Money K线均不可用')
+}
+
+function stampOfficialCloseObservation(result: KlineFetchResult): KlineFetchResult {
+  const receivedAt = result.receivedAt ?? new Date().toISOString()
+  const receivedMs = Date.parse(receivedAt)
+  const klines = result.klines.map((bar) => {
+    const sessionCloseMs = Date.parse(`${bar.date.slice(0, 10)}T15:00:00+08:00`)
+    const settled = Number.isFinite(sessionCloseMs) && Number.isFinite(receivedMs) && receivedMs >= sessionCloseMs
+    return { ...bar, settled, providerAt: null }
+  })
+  return {
+    ...result,
+    klines,
+    providerAt: null,
+    seriesObservation: {
+      receivedAt,
+      provider: result.provider ?? 'unknown',
+      adjustment: result.adjustment ?? 'unknown',
+      providerTimePublished: false,
+    },
+  }
+}
+
+/**
+ * Daily bars for an official-close scan. East Money qfq is preferred because
+ * it publishes amount; Tencent qfq is the fallback. Sina may still appear when
+ * both fail, and callers must reject it. providerAt is left null.
+ */
+export async function fetchOfficialCloseDailyKline(
+  stockCode: string,
+  count = 300,
+): Promise<KlineFetchResult> {
+  const eastmoney = await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq', eastmoneyOnly: true })
+  const eastmoneyUsable =
+    eastmoney.provider === 'eastmoney' &&
+    eastmoney.adjustment === 'qfq' &&
+    eastmoney.klines.length > 0 &&
+    eastmoney.klines.every((bar) => bar.turnover != null && bar.turnover > 0)
+  const selected = eastmoneyUsable
+    ? eastmoney
+    : await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq' })
+  return stampOfficialCloseObservation(selected)
+}
+
+/** qfq bars for shape and moving averages, plus a raw series for limit tags. */
+export async function fetchPairedDailyKlines(
+  stockCode: string,
+  count = 300,
+  mode: 'ordinary' | 'official-close' = 'ordinary',
+): Promise<{ qfq: KlineFetchResult; raw: KlineFetchResult | null }> {
+  const qfq = mode === 'official-close'
+    ? await fetchOfficialCloseDailyKline(stockCode, count)
+    : await fetchStockKline(stockCode, 101, count, { adjustment: 'qfq' })
+  try {
+    const raw = await fetchStockKline(stockCode, 101, count, { adjustment: 'raw' })
+    return { qfq, raw }
+  } catch {
+    return { qfq, raw: null }
+  }
 }
 
 // ── Stock fundamentals ────────────────────────────────────
@@ -969,7 +1457,7 @@ export async function fetchStockFundamentals(stockCode: string): Promise<StockFu
     const url = `https://hq.sinajs.cn/list=${symbol}`
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch(url, {
+    const res = await fetchWithProxy(url, {
       headers: { ...SINA_HEADERS, Referer: 'https://finance.sina.com.cn/' },
       signal: controller.signal,
     })
@@ -1064,7 +1552,10 @@ export async function fetchStockFundamentals(stockCode: string): Promise<StockFu
 const VOLUME_MARKETS_EM = ['1.000001', '0.399001'] as const
 const VOLUME_MARKETS_SINA = ['sh000001', 'sz399001'] as const
 
-/** Fetch one index's 7-day kline from East Money → date → {volume, turnover}. */
+/**
+ * 沪深两市成交额只在东财日线里有成交额字段。腾讯/新浪普通 K 线没有这个数，
+ * 所以这里仍用东财 push2his，不用 push2delay。
+ */
 async function fetchEMKline(secid: string): Promise<Map<string, { volume: number; turnover: number }>> {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=0&end=20500101&lmt=7`
   const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
@@ -1101,11 +1592,18 @@ export interface IndexKlineBar {
 
 /**
  * 取一个指数的日线序列(须传完整 secid 如 '1.000300'；指数前缀与个股不同，
- * 不能用 fetchStockKline 的 startsWith('6') 规则)。镜像主机轮换 + 重试一次。按日期升序返回。
+ * 不能用 fetchStockKline 的 startsWith('6') 规则)。普通指数先腾讯、再新浪；
+ * 东财板块(90.BK)没有腾讯代码，仍走东财。盘中不用 push2delay。按日期升序返回。
  */
 export async function fetchIndexKline(secid: string, count: number): Promise<IndexKlineBar[]> {
-  // 1) 东财镜像轮换(EM 历史接口偶发返回空 klines)。URL 的 fields2 本就请求了 f51..f57 全字段。
-  for (const host of INDEX_KLINE_HOSTS) {
+  if (!secid.startsWith('90.')) {
+    const preferred = await fetchPreferredIndexKline(secid, count)
+    if (preferred) return preferred
+  }
+  // 东财镜像轮换。盘中丢掉 push2delay，避免把约 15 分钟延迟的 bar 当成实时。
+  for (const host of liveQuoteHosts(INDEX_KLINE_HOSTS)) {
+    // At 15:10 the delayed mirror can still describe a 14:55 bar.
+    if (host.includes('push2delay') && inSettlementWindow()) continue
     const url = `https://${host}/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=0&end=20500101&lmt=${count}`
     try {
       const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 8000 })
@@ -1130,14 +1628,17 @@ export async function fetchIndexKline(secid: string, count: number): Promise<Ind
       /* 试下一个镜像 */
     }
   }
-  // 2) 腾讯兜底(指数代码 sh/sz+code 可用;板块 90.BKxxx 腾讯无此码会落空到下一层)。
-  //    实测比 Sina 新鲜:Sina 日线盘后仍缺当日 bar(2026-07-10 20:40 复现),腾讯收盘即含当日。
-  //    量单位=手(Sina=股)——量比是同源序列内比值,单位约掉,单次调用不混源。无成交额。
+  throw new Error(`index kline ${secid}: 腾讯、新浪与东财均失败/为空`)
+}
+
+/** Tencent then Sina for an ordinary index. Sector boards are not handled here. */
+async function fetchPreferredIndexKline(secid: string, count: number): Promise<IndexKlineBar[] | null> {
+  // 腾讯日线比 Sina 新鲜:Sina 日线盘后仍可能缺当日 bar。量单位=手，无成交额。
   try {
     const [m, code] = secid.split('.')
     const sym = (m === '1' ? 'sh' : 'sz') + code
     const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${sym},day,,,${count},qfq`
-    const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(8000) })
+    const res = await fetchWithProxy(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(8000) })
     if (res.ok) {
       const json = (await res.json()) as any
       const node = json?.data?.[sym]
@@ -1161,7 +1662,7 @@ export async function fetchIndexKline(secid: string, count: number): Promise<Ind
     const [m, code] = secid.split('.')
     const sym = (m === '1' ? 'sh' : 'sz') + code
     const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${sym}&scale=240&ma=no&datalen=${count}`
-    const res = await fetch(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(8000) })
+    const res = await fetchWithProxy(url, { headers: SINA_HEADERS, signal: AbortSignal.timeout(8000) })
     if (res.ok) {
       const data = (await res.json()) as Array<{
         day: string
@@ -1183,17 +1684,18 @@ export async function fetchIndexKline(secid: string, count: number): Promise<Ind
       }
     }
   } catch {
-    /* 落到下方抛错 */
+    /* 交给东财最后一档 */
   }
-  throw new Error(`index kline ${secid}: 东财镜像 + Sina 均失败/为空`)
+  return null
 }
 
 /** Fetch one index's 7-day kline from Sina (no turnover → estimate via avg price). */
 async function fetchSinaKline(symbol: string): Promise<Map<string, { volume: number; turnover: number }>> {
   const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${symbol}&scale=240&ma=no&datalen=7`
-  const res = await fetch(url, { headers: SINA_HEADERS })
+  const { response: res, data } = await fetchMarketJson<
+    Array<{ day: string; open: string; close: string; volume: string }>
+  >(url, { headers: SINA_HEADERS })
   if (!res.ok) throw new Error(`Sina ${symbol}: ${res.status}`)
-  const data = await res.json() as Array<{ day: string; open: string; close: string; volume: string }>
   if (!Array.isArray(data) || data.length === 0) throw new Error(`Sina ${symbol}: empty`)
   const map = new Map<string, { volume: number; turnover: number }>()
   for (const item of data) {
@@ -1225,29 +1727,58 @@ function mergeKlineMaps(maps: Map<string, { volume: number; turnover: number }>[
     })
 }
 
-async function fetchVolumeHistory(): Promise<VolumeRecord[]> {
+interface VolumeHistoryResult {
+  rows: VolumeRecord[]
+  source: 'eastmoney' | 'sina'
+  warnings: string[]
+  derived: boolean
+}
+
+async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
+  let eastMoneyError = ''
   // Try East Money kline API first (sum SH + SZ for the two-market total).
+  // push2his can hang; give up this leg quickly so Sina still runs inside the
+  // page's request budget. push2delay stays unused during the session.
   try {
-    const maps = await Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s)))
+    const maps = await withDeadline(
+      Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s))),
+      3_500,
+      'East Money volume',
+    )
     const merged = mergeKlineMaps(maps)
     if (merged.length > 0) {
       console.log('[Volume] East Money kline: merged', merged.length, 'days across', maps.length, 'markets')
-      return merged
+      return { rows: merged, source: 'eastmoney', warnings: [], derived: false }
     }
   } catch (err) {
-    console.log('[Volume] East Money kline failed:', err instanceof Error ? err.message : err)
+    eastMoneyError = err instanceof Error ? err.message : String(err)
+    console.log('[Volume] East Money kline failed:', eastMoneyError)
   }
 
   // Fallback: Sina API (no turnover field, estimated from volume × avg price).
   try {
     console.log('[Volume] Trying Sina fallback...')
-    const maps = await Promise.all(VOLUME_MARKETS_SINA.map((s) => fetchSinaKline(s)))
+    const maps = await withDeadline(
+      Promise.all(VOLUME_MARKETS_SINA.map((s) => fetchSinaKline(s))),
+      3_500,
+      'Sina volume',
+    )
     const merged = mergeKlineMaps(maps)
+    if (merged.length === 0) throw new Error('Sina kline payload empty')
     console.log('[Volume] Sina fallback: merged', merged.length, 'days across', maps.length, 'markets')
-    return merged
+    return {
+      rows: merged,
+      source: 'sina',
+      warnings: [
+        ...(eastMoneyError ? [`East Money volume history unavailable: ${eastMoneyError}`] : []),
+        'Sina volume turnover is derived from volume × average price',
+      ],
+      derived: true,
+    }
   } catch (err) {
-    console.log('[Volume] Sina fallback failed:', err instanceof Error ? err.message : err)
-    return []
+    const sinaError = err instanceof Error ? err.message : String(err)
+    console.log('[Volume] Sina fallback failed:', sinaError)
+    throw new Error(`A 股成交额历史不可用：${eastMoneyError || 'East Money empty'}；${sinaError}`, { cause: err })
   }
 }
 
@@ -1258,21 +1789,17 @@ export async function fetchAShareData(): Promise<AShareData> {
 }
 
 async function fetchAShareDataFresh(): Promise<AShareData> {
-  // Fetch indices+breadth from East Money (reliable), limit pools with EM primary + Sina fallback
+  const previous = ashareCache.peek()
+  // Indices prefer Tencent. Limit-up pools stay on East Money, with Sina as their fallback.
   // NOTE: highs analysis (per-stock kline scan) is intentionally NOT here — it is
   // slow and lives behind its own /api/highs endpoint so it can never delay or
   // time out the core market data below.
   const [breadthResult, limitUpResult, limitDownResult, promoResult, volumeResult] = await Promise.allSettled([
     fetchIndicesAndBreadth(),
-    fetchLimitPool('up').then((r) => {
-      if (r.count === 0) throw new Error('EM limit-up empty')
-      return r
-    }).catch(() => fetchSinaLimitPool('up')),
-    fetchLimitPool('down').then((r) => {
-      if (r.count === 0) throw new Error('EM limit-down empty')
-      return r
-    }).catch(() => fetchSinaLimitPool('down')),
-    fetchPromotionRate(),
+    fetchLimitPoolWithFallback('up'),
+    fetchLimitPoolWithFallback('down'),
+    // Yesterday's pool is a side stat. Do not let it hold the index quotes.
+    withDeadline(fetchPromotionRate(), 6_000, 'promotion'),
     fetchVolumeHistory(),
   ])
 
@@ -1283,29 +1810,91 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   if (breadthResult.value.indices.length === 0) throw new Error('AShare: indices empty')
 
   const breadth = breadthResult.value
-  const limitUp = limitUpResult.status === 'fulfilled' ? limitUpResult.value : { count: 0, stocks: [] }
-  const limitDown = limitDownResult.status === 'fulfilled' ? limitDownResult.value : { count: 0, stocks: [] }
-  const promo = promoResult.status === 'fulfilled' ? promoResult.value : { rate: 0, promoted: 0, total: 0 }
-  const volumeHistory = volumeResult.status === 'fulfilled' ? volumeResult.value : []
+  const limitUp = limitUpResult.status === 'fulfilled' ? limitUpResult.value : null
+  const limitDown = limitDownResult.status === 'fulfilled' ? limitDownResult.value : null
+  const promo = promoResult.status === 'fulfilled' ? promoResult.value : null
+  const volume = volumeResult.status === 'fulfilled' ? volumeResult.value : null
+  const keptLimitUp = !limitUp && previous?.limitUpStocks != null
+  const keptLimitDown = !limitDown && previous?.limitDownStocks != null
+  const keptPromotion = !promo && previous?.promotionRate != null
+  const keptVolume = !volume && previous?.volumeHistory != null
+  const limitUpError = limitUpResult.status === 'rejected' ? errorMessage(limitUpResult.reason) : 'limit-up pool unavailable'
+  const limitDownError = limitDownResult.status === 'rejected' ? errorMessage(limitDownResult.reason) : 'limit-down pool unavailable'
+  const promotionError = promoResult.status === 'rejected' ? errorMessage(promoResult.reason) : 'promotion data unavailable'
+  const volumeError = volumeResult.status === 'rejected' ? errorMessage(volumeResult.reason) : 'volume history unavailable'
+  const receivedAt = new Date().toISOString()
+  const asOf = todayShanghai()
+  const component = (
+    name: keyof AShareData['quality'],
+    source: string,
+    status: 'full' | 'degraded',
+    warnings: string[] = [],
+    derived = false,
+  ) => createComponentQuality(name, { source, status, asOf, receivedAt, warnings, derived })
+  const quality: AShareData['quality'] = {
+    indices: createComponentQuality('indices', {
+      source: breadth.source, status: breadth.source === 'sina' ? 'degraded' : 'full',
+      warnings: breadth.warnings, receivedAt: breadth.receivedAt,
+      asOf: breadth.indices.every((index) => index.dataAsOf === breadth.indices[0].dataAsOf)
+        ? breadth.indices[0].dataAsOf ?? null : null,
+    }),
+    breadth: breadth.advance != null && breadth.decline != null && breadth.flat != null
+      ? component('breadth', breadth.breadthSource, 'full')
+      : unavailableComponent('breadth', breadth.breadthSource, '市场涨跌家数未由当前指数源提供', {
+        asOf,
+        receivedAt,
+        warnings: breadth.warnings,
+      }),
+    limitUp: keptLimitUp
+      ? staleSourceQuality('limitUp', previous?.quality.limitUp.source ?? 'eastmoney', previous?.quality.limitUp, limitUpError)
+      : limitUp
+        ? component('limitUp', limitUp.source, limitUp.source === 'eastmoney' ? 'full' : 'degraded', limitUp.warnings)
+        : unavailableComponent('limitUp', 'eastmoney+sina', limitUpError, { asOf, receivedAt }),
+    limitDown: keptLimitDown
+      ? staleSourceQuality('limitDown', previous?.quality.limitDown.source ?? 'eastmoney', previous?.quality.limitDown, limitDownError)
+      : limitDown
+        ? component('limitDown', limitDown.source, limitDown.source === 'eastmoney' ? 'full' : 'degraded', limitDown.warnings)
+        : unavailableComponent('limitDown', 'eastmoney+sina', limitDownError, { asOf, receivedAt }),
+    promotion: keptPromotion
+      ? staleSourceQuality('promotion', 'eastmoney', previous?.quality.promotion, promotionError)
+      : promo
+        ? component('promotion', 'eastmoney', 'full')
+        : unavailableComponent('promotion', 'eastmoney', promotionError, { asOf, receivedAt }),
+    volume: keptVolume
+      ? staleSourceQuality('volume', previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volume, volumeError)
+      : volume
+        ? component(
+          'volume',
+          volume.source,
+          volume.source === 'eastmoney' ? 'full' : 'degraded',
+          volume.warnings,
+          volume.derived,
+        )
+        : unavailableComponent('volume', 'eastmoney+sina', volumeError, { asOf, receivedAt }),
+  }
+  const totalTurnoverParts = ['000001', '399001'].map((code) => breadth.indices.find((index) => index.code === code)?.turnover)
+  const freshTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
+    ? totalTurnoverParts.reduce((sum, value) => sum + value, 0)
+    : null
+  const totalTurnover = freshTurnover == null && keptVolume ? previous?.totalTurnover ?? null : freshTurnover
 
   const data: AShareData = {
     indices: breadth.indices,
-    limitUpCount: limitUp.count,
-    limitDownCount: limitDown.count,
-    limitUpStocks: limitUp.stocks,
-    limitDownStocks: limitDown.stocks,
+    limitUpCount: keptLimitUp ? previous?.limitUpCount ?? null : limitUp?.data.count ?? null,
+    limitDownCount: keptLimitDown ? previous?.limitDownCount ?? null : limitDown?.data.count ?? null,
+    limitUpStocks: keptLimitUp ? previous?.limitUpStocks ?? null : limitUp?.data.stocks ?? null,
+    limitDownStocks: keptLimitDown ? previous?.limitDownStocks ?? null : limitDown?.data.stocks ?? null,
     advance: breadth.advance,
     decline: breadth.decline,
     flat: breadth.flat,
-    promotionRate: promo.rate,
-    promotedCount: promo.promoted,
-    promotionTotal: promo.total,
-    volumeHistory,
+    promotionRate: keptPromotion ? previous?.promotionRate ?? null : promo?.rate ?? null,
+    promotedCount: keptPromotion ? previous?.promotedCount ?? null : promo?.promoted ?? null,
+    promotionTotal: keptPromotion ? previous?.promotionTotal ?? null : promo?.total ?? null,
+    volumeHistory: keptVolume ? previous?.volumeHistory ?? null : volume?.rows ?? null,
     // Two-market total = Shanghai Composite (000001) + Shenzhen Component (399001).
     // ChiNext (399006) is a subset of Shenzhen, so it is excluded to avoid double counting.
-    totalTurnover: breadth.indices
-      .filter((i) => i.code === '000001' || i.code === '399001')
-      .reduce((sum, i) => sum + (i.turnover || 0), 0),
+    totalTurnover,
+    quality,
   }
 
   return data

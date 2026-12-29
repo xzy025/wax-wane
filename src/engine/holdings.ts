@@ -33,7 +33,7 @@ function buildNameMap(trades: readonly ParsedTrade[]): Map<string, string> {
   const names = new Map<string, string>()
   const sorted = [...trades].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate))
   for (const t of sorted) {
-    if (t.stockName) names.set(t.stockCode, t.stockName)
+    if (t.validationStatus !== 'error' && t.stockName) names.set(t.stockCode, t.stockName)
   }
   return names
 }

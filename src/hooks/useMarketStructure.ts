@@ -8,17 +8,20 @@ export interface MarketStructureBoard {
   longChg: number
   shortChg: number
   todayChg: number
+  longExcess?: number
+  shortExcess?: number
 }
 
 /** Mirror of server MarketStructureSummary. */
 export interface MarketStructureSummary {
   asof: string
   generatedAt: string
-  limitUp: number
-  limitDown: number
-  advanceCount: number
-  declineCount: number
-  breakRate: number
+  limitUp: number | null
+  limitDown: number | null
+  advanceCount: number | null
+  declineCount: number | null
+  breakRate: number | null
+  sentimentStatus?: 'full' | 'degraded' | 'stale' | 'unavailable'
   boardTotal: number
   hsCount: number
   lsCount: number

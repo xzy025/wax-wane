@@ -22,6 +22,7 @@ import {
   type ReportFile,
 } from './researchFiles'
 import { getFeishuSyncStatus, kickFeishuSync, type FeishuSyncStatus } from './feishuSync'
+import { getReportPullStatus, kickReportPull, type ReportPullStatus } from './reportPull'
 import {
   DIGEST_SYSTEM_PROMPT,
   REPORT_SYSTEM_PROMPT,
@@ -91,6 +92,8 @@ export interface ResearchData {
   analyzing: boolean
   /** 飞书群同步状态(未配置时 configured=false,面板不渲染)。 */
   feishu: FeishuSyncStatus
+  /** 东财研报主动拉取。与飞书并存，不替代群消息源。 */
+  reportPull: ReportPullStatus
   reports: ResearchReportEntry[]
   digest: ResearchDigest | null
   generatedAt: string
@@ -173,6 +176,7 @@ function assembleState(date: string): ResearchData {
     llmConfigured: isLLMConfigured(LLM_ID),
     analyzing,
     feishu: getFeishuSyncStatus(),
+    reportPull: getReportPullStatus(),
     reports,
     digest: loadDigestDisk(date),
     generatedAt: new Date().toISOString(),
@@ -362,6 +366,7 @@ export async function fetchResearch(date?: string): Promise<ResearchData> {
   // 先踢飞书同步再拼装:kick 在首个 await 前同步置 syncing flag,本次响应即带上
   // 同步中状态,前端据此保持收敛轮询直到新文件落盘。冷却/未配置时是空操作。
   void kickFeishuSync(clearResearchCache)
+  void kickReportPull(clearResearchCache)
   const data = target === today ? await todayCache.get() : assembleState(target)
   // 无条件踢,而非"本切片有 pending 才踢":待分析文件可能归属其他日期(Windows
   // 拷贝保留源 mtime),digest 也可能在上轮失败后等 30 分钟窗口补生成——只看当前

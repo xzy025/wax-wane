@@ -6,7 +6,7 @@
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
 import { fetchIndexKline } from './ashare'
-import { SCREENER } from '../config/screener'
+import { MARKET_INDEX_SECID } from '../config/market'
 
 const SURVEY_RPT = 'RPT_ORG_SURVEYNEW'
 const PAGE_SIZE = 500
@@ -37,7 +37,7 @@ export interface OrgSurveyAgg {
  *  失败回退日历天近似(N×1.5,吃掉周末;节假日误差可接受,best-effort 语义)。 */
 export async function surveyWindowStart(lookback: number): Promise<string> {
   try {
-    const bars = await fetchIndexKline(SCREENER.MARKET_INDEX_SECID, lookback + 5)
+    const bars = await fetchIndexKline(MARKET_INDEX_SECID, lookback + 5)
     const dates = bars.map((b) => b.date).filter(Boolean)
     if (dates.length) return dates[Math.max(0, dates.length - lookback)]
   } catch {
@@ -154,11 +154,13 @@ export async function fetchRecentOrgSurvey(fromDate: string): Promise<Map<string
   const RECENT_MAX_PAGES = 40
   const byCode = new Map<string, SurveyEvent[]>()
   let page = 1
+  let sawOkPage = false
   while (page <= RECENT_MAX_PAGES) {
     let json: any
     try {
       const res = await emFetch(url(page), { headers: EM_HEADERS, timeoutMs: 12000 })
       if (!res.ok) break
+      sawOkPage = true
       json = await res.json()
     } catch (err) {
       console.warn('[OrgSurvey] 近期调研取数失败(用已取继续):', err instanceof Error ? err.message : err)
@@ -187,6 +189,8 @@ export async function fetchRecentOrgSurvey(fromDate: string): Promise<Map<string
   for (const [code, events] of byCode) out.set(code, aggregateSurvey(events))
   // 空结果不缓存:第 1 页就取数失败时 out 为空,缓存会让"机构调研"因子
   // 静默失效 30 分钟(近几日全市场调研真实为空的情况不存在)。
+  // 失败也不返回空 Map，避免调用方把故障画成一张空榜。
+  if (out.size === 0 && !sawOkPage) throw new Error('机构调研暂时不可用')
   if (out.size > 0) recentCache.set(fromDate, { data: out, expires: Date.now() + RECENT_TTL })
   return out
 }

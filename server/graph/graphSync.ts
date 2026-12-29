@@ -11,12 +11,12 @@ import type { GraphNode, GraphEdge } from './graphSchema'
 // ── Sector Mapping ────────────────────────────────────────
 
 /** Map stock codes to sectors (simplified — can be extended) */
-export function inferSector(stockCode: string, stockName: string): string {
-  // A-share sector inference based on code prefix
-  const code = stockCode.substring(0, 3)
+export function inferSector(stockCode: string | null | undefined, stockName: string | null | undefined): string {
+  // A partial trade must not throw. Missing codes fall through to 其他.
+  const code = typeof stockCode === 'string' ? stockCode.slice(0, 3) : ''
 
   // Check name-based patterns first
-  const nameLower = stockName.toLowerCase()
+  const nameLower = typeof stockName === 'string' ? stockName.toLowerCase() : ''
   if (nameLower.includes('银行') || nameLower.includes('工商') || nameLower.includes('建设')) return '银行'
   if (nameLower.includes('证券') || nameLower.includes('中信建投')) return '证券'
   if (nameLower.includes('保险') || nameLower.includes('平安')) return '保险'
@@ -42,6 +42,71 @@ export function inferSector(stockCode: string, stockName: string): string {
 }
 
 // ── Sync Functions ────────────────────────────────────────
+
+export interface GraphTradeInput {
+  id: string
+  stock_code: string
+  stock_name: string
+  status: string
+  pnl: number
+  return_rate?: number
+  holding_days?: number
+  strategy?: string
+  mistakes_json?: string
+  opened_at: string
+  closed_at?: string
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * Accept both the client trade (`code`, `name`, `opened`) and the database row
+ * (`stock_code`, `stock_name`, `opened_at`). Rows without a code are skipped.
+ */
+export function normalizeGraphTrade(group: unknown): GraphTradeInput | null {
+  if (!group || typeof group !== 'object') return null
+  const row = group as Record<string, unknown>
+  const stockCode = asString(row.stock_code) ?? asString(row.code)
+  if (!stockCode) return null
+  const mistakes = Array.isArray(row.mistakes)
+    ? JSON.stringify(row.mistakes.filter((item) => typeof item === 'string'))
+    : undefined
+  return {
+    id: asString(row.id) ?? `tg:${stockCode}`,
+    stock_code: stockCode,
+    stock_name: asString(row.stock_name) ?? asString(row.name) ?? stockCode,
+    status: asString(row.status) ?? 'unknown',
+    pnl: asNumber(row.pnl) ?? 0,
+    return_rate: asNumber(row.return_rate) ?? asNumber(row.returnRate),
+    holding_days: asNumber(row.holding_days) ?? asNumber(row.days),
+    strategy: asString(row.strategy),
+    mistakes_json: asString(row.mistakes_json) ?? mistakes,
+    opened_at: asString(row.opened_at) ?? asString(row.opened) ?? '',
+    closed_at: asString(row.closed_at) ?? asString(row.closed),
+  }
+}
+
+export function normalizeGraphReview(note: unknown): {
+  buy_reason?: string
+  sell_reason?: string
+  execution_review?: string
+  lesson?: string
+} {
+  if (!note || typeof note !== 'object') return {}
+  const row = note as Record<string, unknown>
+  return {
+    buy_reason: asString(row.buy_reason) ?? asString(row.buyReason),
+    sell_reason: asString(row.sell_reason) ?? asString(row.sellReason),
+    execution_review: asString(row.execution_review) ?? asString(row.executionReview),
+    lesson: asString(row.lesson),
+  }
+}
 
 /** Sync a single trade group to the graph */
 export async function syncTradeGroupToGraph(group: {
@@ -274,6 +339,22 @@ export async function syncTheoriesToGraph(): Promise<void> {
   }
 }
 
+/** A database AggregateError often has an empty message. Keep the HTTP error readable. */
+export function describeSyncError(err: unknown): string {
+  if (err instanceof AggregateError) {
+    const inner = err.errors
+      .map((item) => (item instanceof Error && item.message ? item.message : ''))
+      .find(Boolean)
+    if (inner) return inner
+  }
+  if (err instanceof Error && err.message) return err.message
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code
+    if (typeof code === 'string' && code) return code
+  }
+  return 'Unknown error'
+}
+
 /** Full sync: rebuild entire graph from current data */
 export async function fullGraphSync(
   tradeGroups: Array<Record<string, unknown>>,
@@ -289,35 +370,24 @@ export async function fullGraphSync(
   await syncTheoriesToGraph()
   nodesCreated += 4 + 5 // 4 theories + 5 patterns
 
-  // 2. Sync trade groups
+  // 2. Sync trade groups. Client payloads use code/name; incomplete rows are skipped.
   for (const group of tradeGroups) {
-    await syncTradeGroupToGraph({
-      id: group.id as string,
-      stock_code: group.stock_code as string,
-      stock_name: group.stock_name as string,
-      status: group.status as string,
-      pnl: (group.pnl as number) ?? 0,
-      return_rate: group.return_rate as number | undefined,
-      holding_days: group.holding_days as number | undefined,
-      strategy: group.strategy as string | undefined,
-      mistakes_json: group.mistakes_json as string | undefined,
-      opened_at: group.opened_at as string,
-      closed_at: group.closed_at as string | undefined,
-    })
+    const normalized = normalizeGraphTrade(group)
+    if (!normalized) continue
+    await syncTradeGroupToGraph(normalized)
     nodesCreated += 3 // TradeGroup + Stock + Sector (approximate)
     edgesCreated += 2 // INVOLVES + BELONGS_TO
   }
 
   // 3. Sync review notes
-  for (const [groupId, note] of Object.entries(reviewNotes)) {
+  const notes = reviewNotes && typeof reviewNotes === 'object' ? reviewNotes : {}
+  for (const [groupId, note] of Object.entries(notes)) {
+    const normalized = normalizeGraphReview(note)
     await syncReviewNoteToGraph({
       trade_group_id: groupId,
-      buy_reason: note.buy_reason as string | undefined,
-      sell_reason: note.sell_reason as string | undefined,
-      execution_review: note.execution_review as string | undefined,
-      lesson: note.lesson as string | undefined,
+      ...normalized,
     })
-    if (note.lesson) {
+    if (normalized.lesson) {
       nodesCreated += 1
       edgesCreated += 1
     }
