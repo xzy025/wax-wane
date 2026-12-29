@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { CaretLeft, CaretRight, ArrowClockwise } from 'phosphor-react'
+import { GlassButton } from './liquid-glass'
 import { todayStr, getLastTradingDay } from '../utils/marketHistory'
 import type { Translation } from '../types'
 
@@ -165,18 +166,25 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, re
   const today = todayStr()
 
   return (
-    <div className="date-picker" ref={ref}>
-      <button
+    <div className="date-picker lg-row-controls" ref={ref}>
+      <GlassButton
+        size="md"
         className="date-picker-btn"
-        type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
         {formatDisplay(selectedDate)}
-      </button>
-      <button className="date-picker-refresh" type="button" disabled={refreshDisabled} onClick={onRefresh} title="刷新数据">
-        <ArrowClockwise size={14} />
-      </button>
+      </GlassButton>
+      <GlassButton
+        size="md"
+        className="date-picker-refresh w-10 !px-0"
+        disabled={refreshDisabled}
+        onClick={onRefresh}
+        title="刷新数据"
+        aria-label="刷新数据"
+      >
+        <ArrowClockwise size={16} />
+      </GlassButton>
 
       {open && (
         <>

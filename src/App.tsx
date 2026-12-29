@@ -24,6 +24,7 @@ import { useGraphSync } from './hooks/useGraphSync'
 import SegmentedControl from './components/SegmentedControl'
 import { getLastTradingDay } from './components/MarketDatePicker'
 import { MobileHeader, MobileNavSheet, MobileTabBar } from './components/MobileNav'
+import { GlassSurfaceProvider } from './components/liquid-glass'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useMarketRefresh } from './hooks/useMarketRefresh'
 import Dashboard from './views/Dashboard'
@@ -271,12 +272,14 @@ function AppLayout() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <StoreProvider>
-        <AgentProvider>
-          <AppLayout />
-        </AgentProvider>
-      </StoreProvider>
-    </BrowserRouter>
+    <GlassSurfaceProvider surface="hybrid">
+      <BrowserRouter>
+        <StoreProvider>
+          <AgentProvider>
+            <AppLayout />
+          </AgentProvider>
+        </StoreProvider>
+      </BrowserRouter>
+    </GlassSurfaceProvider>
   )
 }

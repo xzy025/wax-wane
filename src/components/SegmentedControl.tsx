@@ -1,4 +1,5 @@
 import React, { useRef } from 'react'
+import { GlassLens } from './liquid-glass'
 
 interface SegmentedControlProps {
   label: string
@@ -40,10 +41,12 @@ export default function SegmentedControl({
         {label}
       </span>
       <div
-        className={`segmented segmented-${options.length}`}
+        className={`segmented lg-segmented segmented-${options.length}`}
         role="radiogroup"
         aria-label={label}
+        data-glass-host=""
       >
+        <GlassLens value={value} />
         {options.map((item, index) => (
           <button
             key={item}
@@ -58,7 +61,8 @@ export default function SegmentedControl({
             onClick={() => onChange(item)}
             onKeyDown={(e) => handleKeyDown(e, index)}
           >
-            {labels[item]}
+            {value === item && <span data-glass-highlight="" className="lg-lens-highlight" />}
+            <span className="lg-segmented-text">{labels[item]}</span>
           </button>
         ))}
       </div>

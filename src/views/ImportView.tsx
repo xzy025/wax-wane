@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react'
 import { CaretRight, File, UploadSimple, CheckCircle, Warning } from 'phosphor-react'
+import { GlassButton } from '../components/liquid-glass'
 import {
   parseFile,
   mapAndValidate,
@@ -151,14 +152,15 @@ export default function ImportView({ t }: ImportViewProps) {
                 style={{ display: 'none' }}
                 onChange={handleFileSelect}
               />
-              <button
-                className="primary-button"
-                type="button"
+              <GlassButton
+                material="tinted"
+                size="lg"
+                className="bg-blue-600 text-white"
+                icon={<File aria-hidden="true" />}
                 onClick={() => fileRef.current?.click()}
               >
-                <File size={18} aria-hidden="true" />
                 {t.import.selectFile}
-              </button>
+              </GlassButton>
             </>
           ) : step === 'mapping' ? (
             <>
