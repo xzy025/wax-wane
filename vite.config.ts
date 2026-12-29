@@ -32,6 +32,7 @@ function localBindHost(): string {
 function apiProxy(token: string): ProxyOptions {
   return {
     target: apiTarget,
+    xfwd: true,
     configure: (proxy) => {
       proxy.on('proxyReq', (proxyReq) => {
         if (!proxyReq.getHeader('authorization') && !proxyReq.getHeader('x-wax-wane-token')) {

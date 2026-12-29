@@ -1,4 +1,5 @@
 import { defaultCheckpointHandlers } from './checkpointHandlers'
+import { runRelayCaptureTick } from './relayDaily'
 import {
   runCheckpointSchedulerTick,
   type CheckpointHandlers,
@@ -24,6 +25,7 @@ export interface SchedulerCoordinatorJobs {
   firstBoard: SchedulerJob
   /** 盘后五类复盘/连板/晋级归档；可选以兼容已有测试与外部注入。 */
   settlement?: SchedulerJob
+  relayCapture?: SchedulerJob
 }
 
 export interface SchedulerCoordinatorOptions {
@@ -100,6 +102,7 @@ function defaultJobs(handlers: CheckpointHandlers): SchedulerCoordinatorJobs {
       if (tick) await tick(todayShanghai())
     },
     settlement: (nowMs) => runSettledArchiveSchedulerTick(nowMs),
+    relayCapture: runRelayCaptureTick,
   }
 }
 

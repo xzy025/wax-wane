@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import relayHistory from './relayHistory'
 import {
   fetchLimitLadderAnalysis,
   fetchLimitLadderNextDay,
@@ -36,6 +37,7 @@ import {
 } from '../services/nextDayManualReview'
 
 const router = Router()
+router.use(relayHistory)
 
 // Ladder responses are live/settled research snapshots. Do not serve them
 // from a stale browser cache during the premarket window.

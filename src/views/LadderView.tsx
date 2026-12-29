@@ -41,6 +41,8 @@ import {
 } from '../hooks/useLadderAnalysis'
 import MarketDatePicker from '../components/MarketDatePicker'
 import PremarketWorkbench from '../components/PremarketWorkbench'
+import RelayHistoryPanel from '../components/relay/RelayHistoryPanel'
+import RelayTrend from '../components/relay/RelayTrend'
 import { useTradingDates } from '../hooks/useMoneyFlow'
 import { getLastSettledTradingDay } from '../utils/marketHistory'
 import type { Translation } from '../types'
@@ -2681,10 +2683,13 @@ export default function LadderView({ t, language }: LadderViewProps) {
         </div>
       </section>
 
+      <RelayTrend date={date} refreshKey={liveRefreshKey} />
       {importMessage && <div className="ladder-notice">{importMessage}</div>}
       {data?.warnings.length ? (
         <div className="ladder-quality-warning">{data.warnings.join(' · ')}</div>
       ) : null}
+
+      {mode === 'single' && <RelayHistoryPanel language={language} />}
 
       {mode === 'single' && (
         <PremarketWorkbench refreshKey={liveRefreshKey} crossMarket={crossMarket} />

@@ -19,6 +19,7 @@
     "probe:emfetch": "tsx scripts/emFetchProbe.ts",
     "probe:ifind": "tsx scripts/runIfindCapabilityProbe.ts",
     "research:relay": "tsx scripts/runRelayResearch.ts",
+    "capture:relay": "tsx scripts/captureRelay.ts",
     "probe:liftban": "tsx scripts/liftBanProbe.ts",
     "probe:holdernum": "tsx scripts/holderNumProbe.ts",
     "probe:lhb-exchange": "tsx scripts/exchangeLhbProbe.ts",
