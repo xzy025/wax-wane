@@ -3,24 +3,24 @@ import { addDocument, getDocumentCount, clearIndex } from './vectorStore'
 
 interface TradeGroup {
   id: string
-  code: string
-  name: string
-  opened: string
-  closed: string | null
-  pnl: number
-  returnRate: number
-  days: number
-  totalFee: number
-  strategy: string
-  mistakes: readonly string[]
-  status: string
+  code?: string
+  name?: string
+  opened?: string
+  closed?: string | null
+  pnl?: number
+  returnRate?: number
+  days?: number
+  totalFee?: number
+  strategy?: string
+  mistakes?: readonly string[]
+  status?: string
 }
 
 interface ReviewNote {
-  buyReason: string
-  sellReason: string
-  executionReview: string
-  lesson: string
+  buyReason?: string
+  sellReason?: string
+  executionReview?: string
+  lesson?: string
 }
 
 interface SyncResult {
@@ -38,15 +38,19 @@ export async function syncTradeGroups(
     let documentsAdded = 0
 
     for (const group of tradeGroups) {
-      const note = reviewNotes[group.id]
+      if (!group || typeof group.id !== 'string' || !group.id) continue
+      const note = reviewNotes?.[group.id]
+      const mistakes = Array.isArray(group.mistakes) ? group.mistakes : []
+      const name = group.name || group.code || '未命名'
+      const code = group.code || ''
 
       // Document 1: Trade group summary
-      const tradeSummary = `交易组 ${group.name} (${group.code})
-时间: ${group.opened} 至 ${group.closed || '持仓中'} (${group.days}天)
-盈亏: ${group.pnl >= 0 ? '+' : ''}${group.pnl} 元, 收益率: ${group.returnRate}%
+      const tradeSummary = `交易组 ${name} (${code})
+时间: ${group.opened || '未知'} 至 ${group.closed || '持仓中'} (${group.days ?? 0}天)
+盈亏: ${(group.pnl ?? 0) >= 0 ? '+' : ''}${group.pnl ?? 0} 元, 收益率: ${group.returnRate ?? 0}%
 策略: ${group.strategy || '未标注'}
-错误标签: ${group.mistakes.length > 0 ? group.mistakes.join(', ') : '无'}
-状态: ${group.status}`
+错误标签: ${mistakes.length > 0 ? mistakes.join(', ') : '无'}
+状态: ${group.status || '未知'}`
 
       await addDocument({
         id: `trade_group:${group.id}`,
@@ -54,13 +58,13 @@ export async function syncTradeGroups(
         metadata: {
           type: 'trade_group',
           tradeGroupId: group.id,
-          stockCode: group.code,
-          stockName: group.name,
-          pnl: group.pnl,
-          returnRate: group.returnRate,
-          days: group.days,
+          stockCode: code,
+          stockName: name,
+          pnl: group.pnl ?? 0,
+          returnRate: group.returnRate ?? 0,
+          days: group.days ?? 0,
           strategy: group.strategy,
-          mistakes: [...group.mistakes],
+          mistakes: [...mistakes],
           opened: group.opened,
           closed: group.closed,
         },
@@ -69,7 +73,7 @@ export async function syncTradeGroups(
 
       // Document 2: Review note (if exists and has content)
       if (note && (note.buyReason || note.sellReason || note.executionReview || note.lesson)) {
-        const reviewText = `复盘笔记 - ${group.name} (${group.code})
+        const reviewText = `复盘笔记 - ${name} (${code})
 买入理由: ${note.buyReason || '未填写'}
 卖出理由: ${note.sellReason || '未填写'}
 执行复盘: ${note.executionReview || '未填写'}
@@ -81,9 +85,9 @@ export async function syncTradeGroups(
           metadata: {
             type: 'review_note',
             tradeGroupId: group.id,
-            stockCode: group.code,
-            stockName: group.name,
-            pnl: group.pnl,
+            stockCode: code,
+            stockName: name,
+            pnl: group.pnl ?? 0,
           },
         })
         documentsAdded++
@@ -93,14 +97,14 @@ export async function syncTradeGroups(
       if (note?.lesson && note.lesson.trim().length > 10) {
         await addDocument({
           id: `lesson:${group.id}`,
-          text: `交易教训 - ${group.name}: ${note.lesson}`,
+          text: `交易教训 - ${name}: ${note.lesson}`,
           metadata: {
             type: 'lesson',
             tradeGroupId: group.id,
-            stockCode: group.code,
-            stockName: group.name,
-            pnl: group.pnl,
-            mistakes: [...group.mistakes],
+            stockCode: code,
+            stockName: name,
+            pnl: group.pnl ?? 0,
+            mistakes: [...mistakes],
           },
         })
         documentsAdded++

@@ -5,6 +5,9 @@ import { rankSeatAppearances, seatFeedbackPoint, summarizeSeatFeedback, type Sea
 
 vi.mock('../lib/emFetch', async (original) => ({ ...await original<typeof import('../lib/emFetch')>(), emFetch: vi.fn() }))
 
+// Keep the calendar fixture deterministic when Tencent or Sina is reachable.
+vi.mock('../lib/llm', () => ({ fetchWithProxy: vi.fn().mockRejectedValue(new Error('offline fixture')) }))
+
 const date = '2026-12-09'
 const huatai = '华泰证券股份有限公司深圳彩田路证券营业部'
 const lianchu = '联储证券股份有限公司深圳彩田路证券营业部'
@@ -15,7 +18,7 @@ it('uses index sessions for the 120-day window and supports a historical cutoff'
     .map((day) => day.toISOString().slice(0, 10))
   const cutoff = sessions[130]
   vi.mocked(emFetch).mockResolvedValueOnce(new Response(JSON.stringify({
-    data: { klines: sessions.map((day) => `${day},1,1,1,1,1,1`) },
+    data: { klines: [...sessions, cutoff].map((day) => `${day},1,1,1,1,1,1`) },
   })))
   const dates = await fetchTradingDates(cutoff)
   expect(dates).toEqual(sessions.slice(0, 131).reverse())

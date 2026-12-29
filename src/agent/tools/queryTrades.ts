@@ -38,7 +38,7 @@ export function execute(
   args: Record<string, unknown>,
   state: AppState,
 ): Array<Record<string, unknown>> {
-  let trades = [...state.trades]
+  let trades = state.trades.filter((t) => t.validationStatus !== 'error')
 
   const stockCode = getStringArg(args, 'stockCode')
   const startDate = getStringArg(args, 'startDate')

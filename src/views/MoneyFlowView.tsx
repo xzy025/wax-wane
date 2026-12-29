@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowUp, ArrowDown } from 'phosphor-react'
-import { useMoneyFlow, useTradingDates, type LhbStock, type Seat } from '../hooks/useMoneyFlow'
+import { ArrowClockwise, ArrowUp, ArrowDown, ChartBar } from 'phosphor-react'
+import { useMoneyFlow, useTradingDates, type LhbStock, type ResonanceStock, type Seat } from '../hooks/useMoneyFlow'
 import MarketDatePicker, { getLastTradingDay } from '../components/MarketDatePicker'
 import SeatRankingsPanel from './SeatRankingsPanel'
 import type { Translation } from '../types'
@@ -46,20 +46,27 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
   const [showSeatRankings, setShowSeatRankings] = useState(false)
 
   const m = t.moneyflow
-  const selectedDate = date || latest || getLastTradingDay()
+  const selectedDate = date || data?.tradeDate || latest || getLastTradingDay()
+  // An empty provisional response is not a verified zero-flow observation.
+  const summary = data && (data.buy.length || data.sell.length ||
+    data.quality === 'verified' || data.status === 'complete') ? data.summary : null
 
-  const matchConcept = (s: LhbStock) => !concept || s.concepts.includes(concept)
-  const buy = (data?.buy ?? []).filter(matchConcept)
-  const sell = (data?.sell ?? []).filter(matchConcept)
-  const totalCount = (data?.buy.length ?? 0) + (data?.sell.length ?? 0)
   // 概念太多会糊成墙：只保留出现 ≥2 次的共性概念作筛选 chips。
   const conceptChips = (data?.concepts ?? []).filter((c) => c.count >= 2)
+  // 切换窗口后标签可能不全，不让已消失的筛选项把整张榜藏起来。
+  const activeConcept = conceptChips.some((c) => c.name === concept) ? concept : null
+  const matchConcept = (s: LhbStock) => !activeConcept || s.concepts.includes(activeConcept)
+  const buy = (data?.buy ?? []).filter(matchConcept)
+  const sell = (data?.sell ?? []).filter(matchConcept)
+  const resonance = (data?.resonance ?? []).filter(matchConcept)
+  const totalCount = (data?.buy.length ?? 0) + (data?.sell.length ?? 0)
 
   const showBuy = flow !== 'outflow'
   const showSell = flow !== 'inflow'
+  const boardCols = (showBuy ? 2 : 0) + (showSell ? 1 : 0)
 
   return (
-    <section className="view-stack">
+    <section className="view-stack moneyflow-view">
       <div className="panel-title themes-toolbar">
         <h2>{m.title}</h2>
         <MarketDatePicker
@@ -86,7 +93,22 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
       </div>
       {showSeatRankings && <SeatRankingsPanel date={date || undefined} language={language} />}
 
-      {error && <div className="banner-error">{m.loadFail}</div>}
+      {data && (
+        <p className="muted-line" role="status">
+          {[
+            m.tradeDate + ' ' + data.tradeDate,
+            data.windowDates && period > 1 && data.windowDates.join(' / '),
+            data.status === 'provisional' && m.provisional,
+            data.status === 'complete' && m.complete,
+            data.fromSnapshot && m.saved,
+            data.source === 'exchange' && m.exchange,
+            data.quality === 'partial' && m.partial,
+            data.quality === 'legacy' && m.legacy,
+            data.archiveError && m.archiveError,
+          ].filter(Boolean).join(' · ')}
+        </p>
+      )}
+      {error && <div className="banner-error">{data ? m.previous : m.loadFail}</div>}
 
       <div className="dt-segs">
         <div className="seg-group" role="radiogroup" aria-label={m.periodLabel}>
@@ -107,10 +129,10 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
 
       {/* 汇总 */}
       <div className="dt-summary">
-        <Stat label={m.summary.inflowCount} value={`${data?.summary.inflowCount ?? 0}${m.stocksUnit}`} tone="up" />
-        <Stat label={m.summary.outflowCount} value={`${data?.summary.outflowCount ?? 0}${m.stocksUnit}`} tone="down" />
-        <Stat label={m.summary.totalInflow} value={fmtYi(data?.summary.totalInflow ?? 0)} tone="up" />
-        <Stat label={m.summary.totalOutflow} value={fmtYi(data?.summary.totalOutflow ?? 0)} tone="down" />
+        <Stat label={m.summary.inflowCount} value={summary?.inflowCount == null ? '—' : `${summary.inflowCount}${m.stocksUnit}`} tone="up" />
+        <Stat label={m.summary.outflowCount} value={summary?.outflowCount == null ? '—' : `${summary.outflowCount}${m.stocksUnit}`} tone="down" />
+        <Stat label={m.summary.totalInflow} value={summary?.totalInflow == null ? '—' : fmtYi(summary.totalInflow)} tone="up" />
+        <Stat label={m.summary.totalOutflow} value={summary?.totalOutflow == null ? '—' : fmtYi(summary.totalOutflow)} tone="down" />
       </div>
 
       {/* 筛选：净流入/净流出 + 概念 */}
@@ -133,7 +155,7 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
           <div className="dt-chips">
             <button
               type="button"
-              className={`filter-chip ${concept === null ? 'active' : ''}`}
+              className={`filter-chip ${activeConcept === null ? 'active' : ''}`}
               onClick={() => setConcept(null)}
             >
               {m.conceptAll} ({totalCount})
@@ -142,8 +164,8 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
               <button
                 key={c.name}
                 type="button"
-                className={`filter-chip ${concept === c.name ? 'active' : ''}`}
-                onClick={() => setConcept(concept === c.name ? null : c.name)}
+                className={`filter-chip ${activeConcept === c.name ? 'active' : ''}`}
+                onClick={() => setConcept(activeConcept === c.name ? null : c.name)}
               >
                 {c.name} ({c.count})
               </button>
@@ -153,20 +175,25 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
       </div>
 
       {!data ? (
-        <div className="data-table">
-          <div className="table-row">{loading ? '…' : m.noData}</div>
-        </div>
+        <MoneyFlowEmpty loading={loading} message={m.noData} hint={m.hint} refreshLabel={m.refresh} onRefresh={refresh} />
       ) : totalCount === 0 ? (
-        <div className="data-table">
-          <div className="table-row">{m.noData}</div>
-        </div>
+        <MoneyFlowEmpty message={m.noData} hint={m.hint} refreshLabel={m.refresh} onRefresh={refresh} />
       ) : (
-        <div className="dt-board">
+        <div className={`dt-board cols-${boardCols}`}>
           {showBuy && (
             <Column title={m.buyTitle} count={buy.length} dir="up">
               {buy.map((s) => (
                 <LhbCard key={s.code} s={s} t={t} showDays={period > 1} />
               ))}
+            </Column>
+          )}
+          {showBuy && (
+            <Column title={m.resonanceTitle} count={resonance.length} dir="up">
+              {resonance.length === 0 ? (
+                <p className="muted-line dt-resonance-empty">{m.resonanceEmpty}</p>
+              ) : (
+                resonance.map((s) => <LhbCard key={s.code} s={s} t={t} showDays={period > 1} resonance={s} />)
+              )}
             </Column>
           )}
           {showSell && (
@@ -179,6 +206,34 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
         </div>
       )}
     </section>
+  )
+}
+
+function MoneyFlowEmpty({
+  loading,
+  message,
+  hint,
+  refreshLabel,
+  onRefresh,
+}: {
+  loading?: boolean
+  message: string
+  hint: string
+  refreshLabel: string
+  onRefresh: () => void
+}) {
+  return (
+    <div className={`tab-empty-state moneyflow-empty${loading ? ' is-loading' : ''}`} role="status">
+      <span className="tab-empty-icon"><ChartBar size={20} aria-hidden="true" /></span>
+      <div>
+        <strong>{loading ? '…' : message}</strong>
+        <p>{hint}</p>
+      </div>
+      <button type="button" className="text-button" onClick={onRefresh} disabled={loading}>
+        <ArrowClockwise size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
+        {refreshLabel}
+      </button>
+    </div>
   )
 }
 
@@ -213,7 +268,17 @@ function Column({
   )
 }
 
-function LhbCard({ s, t, showDays }: { s: LhbStock; t: Translation; showDays: boolean }) {
+function LhbCard({
+  s,
+  t,
+  showDays,
+  resonance,
+}: {
+  s: LhbStock
+  t: Translation
+  showDays: boolean
+  resonance?: ResonanceStock
+}) {
   const m = t.moneyflow
   const up = s.netAmt >= 0
   return (
@@ -248,6 +313,20 @@ function LhbCard({ s, t, showDays }: { s: LhbStock; t: Translation; showDays: bo
           <span className="dt-reason-label">{m.reasonLabel}</span>
           {s.reason}
         </p>
+      )}
+
+      {resonance && (
+        <div className="dt-card-sub dt-resonance">
+          <span className="dt-resonance-buy">
+            {m.resonanceBuy} <b className="mono positive-text">{fmtYi(resonance.resonanceBuyAmt)}</b>
+          </span>
+          <span>
+            {m.instNet} <b className={`mono ${colorClass(resonance.instNet)}`}>{fmtYi(resonance.instNet)}</b>
+          </span>
+          <span>
+            {m.hotNet} <b className={`mono ${colorClass(resonance.hotNet)}`}>{fmtYi(resonance.hotNet)}</b>
+          </span>
+        </div>
       )}
 
       <SeatRow label={m.buySeats} seats={s.buySeats} tone="up" />

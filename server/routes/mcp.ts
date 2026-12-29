@@ -11,6 +11,8 @@ import {
 import { searchWeb, searchStockNews } from '../services/webSearch'
 import { fetchNewsFeed } from '../services/news'
 import { fetchMacroData } from '../services/macro'
+import { fetchHKStockKline } from '../services/hk'
+import { normalizeSecurityCode } from '../services/securityCode'
 import { searchSimilar, getDocumentCount } from '../rag/vectorStore'
 import { hybridSearch } from '../rag/hybridSearch'
 import { syncTradeGroups, resetAndSyncAll } from '../rag/ragSync'
@@ -59,12 +61,15 @@ router.get('/api/stock/kline', async (req, res) => {
   const code = req.query.code as string | undefined
   const period = parseInt(req.query.period as string) || 101
   const count = parseInt(req.query.count as string) || 30
-  if (!code || !/^\d{6}$/.test(code)) {
-    res.status(400).json({ error: 'Missing or invalid ?code= (6-digit stock code)' })
+  const security = normalizeSecurityCode(code, req.query.market)
+  if (!security) {
+    res.status(400).json({ error: 'Missing or invalid ?code= (A: 300476; HK: HK2476 / 02476)' })
     return
   }
   try {
-    const data = await fetchStockKline(code, period, count)
+    const data = security.market === 'HK'
+      ? await fetchHKStockKline(security.symbol, period, count)
+      : await fetchStockKline(security.symbol, period, count)
     res.json(data)
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
@@ -138,6 +143,12 @@ router.get('/api/mcp/ashare/breadth', async (_req, res) => {
       promotionRate: data.promotionRate,
       promotedCount: data.promotedCount,
       promotionTotal: data.promotionTotal,
+      quality: {
+        breadth: data.quality.breadth,
+        limitUp: data.quality.limitUp,
+        limitDown: data.quality.limitDown,
+        promotion: data.quality.promotion,
+      },
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
@@ -155,7 +166,8 @@ router.get('/api/mcp/ashare/limit-pool', async (req, res) => {
     const data = await fetchAShareData()
     const stocks = direction === 'up' ? data.limitUpStocks : data.limitDownStocks
     const count = direction === 'up' ? data.limitUpCount : data.limitDownCount
-    res.json({ count, stocks })
+    const quality = direction === 'up' ? data.quality.limitUp : data.quality.limitDown
+    res.json({ count, stocks, quality })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
     res.status(500).json({ error: message })
@@ -275,8 +287,8 @@ router.post('/api/mcp/graph/sync', async (req, res) => {
     const result = await fullGraphSync(tradeGroups, reviewNotes || {})
     res.json(result)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    res.status(500).json({ error: message })
+    const { describeSyncError } = await import('../graph/graphSync')
+    res.status(500).json({ error: describeSyncError(err) })
   }
 })
 

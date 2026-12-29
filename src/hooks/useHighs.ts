@@ -23,8 +23,6 @@ export interface HighsResult {
   refresh: () => void
 }
 
-const EMPTY: HighsData = { prevHigh: { count: 0, stocks: [] }, high52w: { count: 0, stocks: [] } }
-
 // The kline scan behind /api/highs is slow, so allow a longer client timeout
 // than the default and keep it OFF the critical /api/ashare path.
 const HIGHS_TIMEOUT = 20_000
@@ -78,7 +76,7 @@ export function useHighs(date: string = getLastTradingDay()): HighsResult {
         setError(null)
       } catch {
         if (cancelled) return
-        setData(EMPTY)
+        setData(null)
         setError('Failed to fetch highs')
       } finally {
         if (!cancelled) {

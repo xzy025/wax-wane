@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import {
   dedupeLhbByCode,
+  dedupeSeatRows,
+  disclosureCycleDays,
   aggregateWindow,
   groupSeatsByCode,
   pickConcepts,
   computeSummary,
   tallyConcepts,
+  sumSeatClassNets,
+  pickResonance,
 } from './moneyflow'
 
 /** 窗口聚合输入的单日个股行（已按个股聚合）。 */
@@ -14,19 +18,44 @@ function core(over: Partial<{ code: string; name: string; close: number; changeP
 }
 
 describe('dedupeLhbByCode', () => {
-  it('sums buy/sell/net for repeated codes, computes dealAmt, joins reasons, sorts by net desc', () => {
+  it('keeps the largest disclosure for repeated codes, joins reasons, and does not double-count overlapping lists', () => {
     const out = dedupeLhbByCode([
       { code: 'A', name: 'aa', close: 10, changePct: 5, buyAmt: 150, sellAmt: 50, netAmt: 100, reason: '涨幅偏离' },
       { code: 'A', name: 'aa', close: 10, changePct: 5, buyAmt: 80, sellAmt: 20, netAmt: 60, reason: '换手率' },
       { code: 'B', name: 'bb', close: 20, changePct: 2, buyAmt: 500, sellAmt: 0, netAmt: 500, reason: '' },
     ])
-    expect(out.map((r) => r.code)).toEqual(['B', 'A']) // 500 before 160
+    expect(out.map((r) => r.code)).toEqual(['B', 'A']) // 500 before 100
     const a = out.find((r) => r.code === 'A')!
-    expect(a.netAmt).toBe(160)
-    expect(a.buyAmt).toBe(230)
-    expect(a.sellAmt).toBe(70)
-    expect(a.dealAmt).toBe(300) // 230 + 70
+    expect(a.netAmt).toBe(100)
+    expect(a.buyAmt).toBe(150)
+    expect(a.sellAmt).toBe(50)
+    expect(a.dealAmt).toBe(200)
     expect(a.reason).toBe('涨幅偏离; 换手率')
+  })
+})
+
+describe('dedupeSeatRows', () => {
+  it('keeps only the largest same-day amount for the same stock and seat', () => {
+    expect(
+      dedupeSeatRows([
+        { code: 'A', name: '机构专用', amount: 100 },
+        { code: 'A', name: '机构专用', amount: 100 },
+        { code: 'A', name: '机构专用', amount: 120 },
+        { code: 'A', name: '游资甲', amount: 80 },
+      ]),
+    ).toEqual([
+      { code: 'A', name: '机构专用', amount: 120 },
+      { code: 'A', name: '游资甲', amount: 80 },
+    ])
+  })
+})
+
+describe('disclosureCycleDays', () => {
+  it('distinguishes official three-day cumulative disclosures from daily reasons', () => {
+    expect(disclosureCycleDays('连续三个交易日内，涨幅偏离值累计达到20%的证券')).toBe(3)
+    expect(disclosureCycleDays('连续3个交易日内日收盘价格涨幅偏离值累计达到20%')).toBe(3)
+    expect(disclosureCycleDays('异常期间价格涨幅偏离值累计达到32.88%')).toBe(3)
+    expect(disclosureCycleDays('日换手率达到20%的前5只证券')).toBe(1)
   })
 })
 
@@ -135,5 +164,62 @@ describe('tallyConcepts', () => {
     expect(out[0]).toEqual({ name: 'PCB', count: 3 })
     expect(out.map((c) => c.name)).toContain('半导体')
     expect(out.find((c) => c.name === '机器人')!.count).toBe(1)
+  })
+})
+
+describe('sumSeatClassNets / pickResonance (机游共振)', () => {
+  const row = (code: string, name: string, amount: number, reason = '日换手率达到20%的前5只证券') => ({
+    code, name, amount, reason,
+  })
+  const HOT = '国泰君安证券股份有限公司南京太平南路证券营业部'
+  const LHASA = '东方财富证券股份有限公司拉萨团结路第一证券营业部'
+  const THREE_DAY = '连续三个交易日内，涨幅偏离值累计达到20%的证券'
+
+  it('classifies 机构专用 as inst and known hot-money seats as hot; 拉萨/北向/普通营业部 are ignored', () => {
+    const nets = sumSeatClassNets([
+      {
+        buy: [
+          row('A', '机构专用', 300),
+          row('A', HOT, 200),
+          row('A', LHASA, 900),
+          row('A', '沪股通专用', 900),
+          row('A', '某某证券普通营业部', 900),
+        ],
+        sell: [row('A', '机构专用', 100), row('A', HOT, 50)],
+      },
+    ])
+    expect(nets.get('A')).toEqual({ instBuy: 300, instSell: 100, instNet: 200, hotBuy: 200, hotSell: 50, hotNet: 150 })
+  })
+
+  it('dedupes repeated same-day seat rows and skips non-single-day disclosures, summing across days', () => {
+    const nets = sumSeatClassNets([
+      { buy: [row('A', '机构专用', 100), row('A', '机构专用', 100), row('A', HOT, 999, THREE_DAY)], sell: [] },
+      { buy: [row('A', HOT, 40)], sell: [row('A', HOT, 10)] },
+    ])
+    expect(nets.get('A')).toMatchObject({ instBuy: 100, hotBuy: 40, hotSell: 10, hotNet: 30 })
+  })
+
+  it('keeps only stocks where institutions AND hot money net bought, sorted by instBuy + hotBuy desc', () => {
+    const nets = sumSeatClassNets([
+      {
+        buy: [
+          row('A', '机构专用', 100),
+          row('A', HOT, 100),
+          row('B', '机构专用', 500),
+          row('B', HOT, 300),
+          row('C', '机构专用', 800),
+          row('D', HOT, 800),
+          row('E', '机构专用', 50),
+          row('E', HOT, 400),
+        ],
+        sell: [row('E', HOT, 400)],
+      },
+    ])
+    const stocks = ['A', 'B', 'C', 'D', 'E', 'F'].map((code) => ({ code }))
+    const out = pickResonance(stocks, nets)
+    // C: 无游资；D: 无机构；E: 游资净额 = 0；F: 无席位数据
+    expect(out.map((s) => s.code)).toEqual(['B', 'A'])
+    expect(out[0].resonanceBuyAmt).toBe(800)
+    expect(out[1].resonanceBuyAmt).toBe(200)
   })
 })

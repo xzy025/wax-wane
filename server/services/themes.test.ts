@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { computeThemeSummary, peerSecid, type ThemeRow } from './themes'
+import { THEMES } from '../config/themes'
+import { buildThemeBlocks, computeThemeSummary, peerSecid, themeQuoteStatus, type ThemeRow } from './themes'
 
 /** Minimal ThemeRow factory — only the fields the summary reads matter. */
 function row(over: Partial<ThemeRow>): ThemeRow {
@@ -67,6 +68,37 @@ describe('computeThemeSummary', () => {
     expect(s.divergencePct).toBe(0)
     expect(s.limitUpCount).toBe(0)
     expect(s.maxBoards).toBe(0)
+  })
+})
+
+describe('buildThemeBlocks', () => {
+  it('keeps every configured board when quotes and the limit pool are missing', () => {
+    const blocks = buildThemeBlocks([], null, [])
+    expect(blocks).toHaveLength(THEMES.length)
+    expect(blocks[0]).toMatchObject({ name: '光纤光缆' })
+    expect(blocks.every((block) => block.constituents.every((row) => !row.found))).toBe(true)
+    expect(blocks.flatMap((block) => block.peers).every((peer) => !peer.found)).toBe(true)
+    expect(themeQuoteStatus(blocks)).toBe('unavailable')
+  })
+
+  it('keeps boards when only peer quotes are missing', () => {
+    const first = THEMES[0]
+    const quotes = first.constituents.map((constituent) => ({
+      code: constituent.code,
+      name: '光纤',
+      price: 12,
+      changePct: 1.5,
+      pe: null,
+      pb: null,
+      marketCap: 1,
+      chg60: null,
+      chgYtd: null,
+    }))
+    const blocks = buildThemeBlocks(quotes, null, [])
+    expect(blocks).toHaveLength(THEMES.length)
+    expect(blocks[0].constituents.every((row) => row.found && row.name === '光纤')).toBe(true)
+    expect(blocks[0].peers.every((peer) => !peer.found)).toBe(true)
+    expect(themeQuoteStatus(blocks)).toBe('degraded')
   })
 })
 

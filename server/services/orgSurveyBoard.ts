@@ -4,7 +4,7 @@ import { createCache, sessionTtl } from '../lib/cache'
 import { fetchRecentOrgSurvey, surveyWindowStart, type OrgSurveyAgg } from './orgSurvey'
 import { fetchQuotesByCodes, type IndexQuote } from './emQuotes'
 import { fetchFundFlowForCodes } from './fundFlow'
-import { ORG_SURVEY_BOARD } from '../config/screener'
+import { ORG_SURVEY_BOARD } from '../config/market'
 
 const QUOTE_CHUNK = 100 // fetchQuotesByCodes 无内置分块,仿 fundFlow.ts 的 ULIST_CHUNK 自行分块
 
@@ -17,6 +17,9 @@ export interface OrgSurveyBoardRow {
   surveyDays: number
   latestDate: string
   netInflow?: number // 当日主力净流入(元,best-effort;FUNDRES_FUNDFLOW=0 或取数失败 → 前端显示 —)
+  /** 刷新失败时沿用上次成功榜，并标出来源暂时不可用。 */
+  sourceUnavailable?: boolean
+  dataTime?: string
 }
 
 /** 纯函数,可单测:按 orgs 降序(并列按 latestDate 新到旧)取前 max;quotes 查不到名称的 code 丢弃
@@ -62,10 +65,21 @@ async function fetchFresh(): Promise<OrgSurveyBoardRow[]> {
   }
 }
 
+let boardDataTime: string | null = null
+
 const boardCache = createCache<OrgSurveyBoardRow[]>({
   name: 'OrgSurveyBoard',
   ttl: sessionTtl(5 * 60_000, 30 * 60_000),
-  fetcher: fetchFresh,
+  fetcher: async () => {
+    const rows = await fetchFresh()
+    boardDataTime = new Date().toISOString()
+    return rows
+  },
+  onStale: (rows) => rows.map((row) => ({
+    ...row,
+    sourceUnavailable: true,
+    dataTime: boardDataTime ?? undefined,
+  })),
 })
 
 export function fetchOrgSurveyBoard(): Promise<OrgSurveyBoardRow[]> {

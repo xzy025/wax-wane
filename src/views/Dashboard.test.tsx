@@ -120,7 +120,7 @@ describe('Dashboard', () => {
 
   it('renders the equity curve section', () => {
     render(<Dashboard t={t} />)
-    expect(screen.getByText('Equity Curve')).toBeInTheDocument()
+    expect(screen.getByText('Cumulative Closed PnL')).toBeInTheDocument()
     expect(
       screen.getByText('Realized PnL trend from closed trade groups.'),
     ).toBeInTheDocument()
@@ -182,7 +182,7 @@ describe('Dashboard', () => {
     // With a very narrow range, some groups may be filtered out
     render(<Dashboard t={t} range="week" />)
     // Should still render the dashboard structure
-    expect(screen.getByText('Equity Curve')).toBeInTheDocument()
+    expect(screen.getByText('Cumulative Closed PnL')).toBeInTheDocument()
   })
 
   it('renders PnL values with correct formatting in trade table', () => {

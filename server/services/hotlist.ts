@@ -3,7 +3,13 @@
 
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
+import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
 import { createCache, sessionTtl } from '../lib/cache'
+import { createComponentQuality, type DataComponentQuality } from '../market-data/dataQuality'
+import { staleSourceQuality } from '../lib/lastGood'
+import { fetchThsWebHotList, type ThsWebHotListResult } from '../market-data/providers/ths/web'
+import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
+import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
 
 export interface HotStock {
   rank: number
@@ -29,12 +35,28 @@ export interface HotListData {
   eastmoney: HotStock[]
   ths: HotStock[]
   dragonTiger: DragonTigerStock[]
+  sourceStatus: {
+    eastmoney: DataComponentQuality
+    ths: DataComponentQuality
+    dragonTiger: DataComponentQuality
+  }
 }
 
 const hotListCache = createCache<HotListData>({
   name: 'HotList',
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchHotListFresh,
+  onStale: (value, err) => {
+    const reason = err instanceof Error ? err.message : String(err)
+    return {
+      ...value,
+      sourceStatus: {
+        eastmoney: staleSourceQuality('eastmoney', 'eastmoney', value.sourceStatus.eastmoney, reason),
+        ths: staleSourceQuality('ths', value.sourceStatus.ths.source, value.sourceStatus.ths, reason),
+        dragonTiger: staleSourceQuality('dragonTiger', 'dragon-tiger', value.sourceStatus.dragonTiger, reason),
+      },
+    }
+  },
 })
 
 export function clearHotListCache() {
@@ -43,7 +65,33 @@ export function clearHotListCache() {
 
 // ── 东方财富 热搜榜 ─────────────────────────────────────
 
-async function fetchEastMoneyHot(): Promise<HotStock[]> {
+export interface HotNameQuote {
+  code: string
+  name: string
+  changePct: number
+}
+
+/** Fill codes-only rows from a quote source. Existing names and changes stay. */
+export function mergeHotNames(stocks: HotStock[], quotes: HotNameQuote[]): HotStock[] {
+  const byCode = new Map(quotes.filter((quote) => quote.code).map((quote) => [quote.code, quote]))
+  return stocks.map((stock) => {
+    const quote = byCode.get(stock.code)
+    if (!quote) return stock
+    const missingName = !stock.name || stock.name === stock.code
+    return {
+      ...stock,
+      name: missingName && quote.name ? quote.name : stock.name,
+      changePct: stock.changePct == null ? quote.changePct : stock.changePct,
+    }
+  })
+}
+
+interface EastMoneyHotResult {
+  stocks: HotStock[]
+  detail: 'eastmoney' | 'tencent' | 'missing'
+}
+
+async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
   try {
     // Step 1: Get hot stock codes
     const url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
@@ -55,12 +103,12 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
     })
     if (!res.ok) {
       console.warn('[HotList] EastMoney step1 (getAllCurrentList) HTTP', res.status)
-      return []
+      throw new Error(`EastMoney HTTP ${res.status}`)
     }
     const json = await res.json() as any
     if (!json.data?.length) {
       console.warn('[HotList] EastMoney step1 returned no data')
-      return []
+      throw new Error('EastMoney payload contained no ranking data')
     }
 
     // Step 1 gave us the real ranked codes. Enrich with name/change in step 2,
@@ -74,7 +122,7 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
 
     const detailMap = await fetchEastMoneyDetail(secids)
 
-    return json.data.map((d: any, i: number) => {
+    let stocks: HotStock[] = json.data.map((d: any, i: number) => {
       const code = d.sc?.replace(/^(sh|sz)/i, '') ?? ''
       const detail = detailMap[code]
       return {
@@ -85,9 +133,24 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
         tags: [],
       }
     })
+    const detailComplete = stocks.every((stock) => stock.name && stock.name !== stock.code && stock.changePct != null)
+    if (detailComplete) return { stocks, detail: 'eastmoney' }
+    try {
+      const quotes = await fetchTencentQuotesByCodes(stocks.map((stock) => stock.code))
+      stocks = mergeHotNames(stocks, quotes.map((quote) => ({
+        code: quote.code,
+        name: quote.name,
+        changePct: quote.changePct,
+      })))
+      const stillMissing = stocks.some((stock) => !stock.name || stock.name === stock.code)
+      return { stocks, detail: stillMissing ? 'missing' : 'tencent' }
+    } catch (err) {
+      console.warn('[HotList] Tencent name fallback failed:', err instanceof Error ? err.message : err)
+      return { stocks, detail: 'missing' }
+    }
   } catch (err) {
     console.warn('[HotList] EastMoney hot search failed:', err instanceof Error ? err.message : err)
-    return []
+    throw err
   }
 }
 
@@ -97,7 +160,7 @@ async function fetchEastMoneyHot(): Promise<HotStock[]> {
  * so the caller's ranking survives even when both hosts are unreachable.
  */
 async function fetchEastMoneyDetail(secids: string): Promise<Record<string, any>> {
-  const hosts = ['push2.eastmoney.com', 'push2delay.eastmoney.com']
+  const hosts = liveQuoteHosts(['push2.eastmoney.com', 'push2delay.eastmoney.com'])
   for (const host of hosts) {
     try {
       const url = `https://${host}/api/qt/ulist.np/get?fltt=2&secids=${secids}&fields=f2,f3,f12,f14`
@@ -118,57 +181,24 @@ async function fetchEastMoneyDetail(secids: string): Promise<Record<string, any>
 
 // ── 同花顺 热榜 ─────────────────────────────────────────
 
-async function fetchTHSHot(): Promise<HotStock[]> {
-  try {
-    const url = 'https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock?stock_type=a&type=hour&list_type=normal'
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.10jqka.com.cn/' },
-      signal: AbortSignal.timeout(5000),
-    })
-    if (!res.ok) return []
-    const json = await res.json() as any
-    const list = json.data?.stock_list ?? json.data ?? []
-    if (!Array.isArray(list)) return []
-    return list.slice(0, 10).map((d: any, i: number) => ({
-      rank: i + 1,
-      code: d.code ?? '',
-      name: d.name ?? '',
-      changePct: d.rise_and_fall ?? null,
-      tags: d.tag?.concept_tag ?? [],
-      popularityTag: d.tag?.popularity_tag ?? undefined,
-    }))
-  } catch {
-    return []
-  }
-}
-
 // ── 龙虎榜 ─────────────────────────────────────────────
 
 async function fetchDragonTiger(): Promise<DragonTigerStock[]> {
   try {
-    const url = 'http://datacenter-web.eastmoney.com/api/data/v1/get?sortColumns=TRADE_DATE,SECURITY_CODE&sortTypes=-1,1&pageSize=10&pageNumber=1&reportName=RPT_DAILYBILLBOARD_DETAILSNEW&columns=SECURITY_CODE,SECURITY_NAME_ABBR,CHANGE_RATE,EXPLANATION,BILLBOARD_BUY_AMT,BILLBOARD_SELL_AMT,BILLBOARD_NET_AMT,EXPLAIN&source=WEB&client=WEB'
-
-    const res = await emFetch(url, {
-      headers: EM_HEADERS,
-      timeoutMs: 5000,
-    })
-
-    if (!res.ok) return []
-    const json = await res.json() as any
-    if (!json.result?.data) return []
-
-    return json.result.data.slice(0, 10).map((d: any) => ({
-      code: d.SECURITY_CODE,
-      name: d.SECURITY_NAME_ABBR,
-      changePct: d.CHANGE_RATE ?? 0,
-      reason: d.EXPLANATION ?? '',
-      buyAmt: d.BILLBOARD_BUY_AMT ?? 0,
-      sellAmt: d.BILLBOARD_SELL_AMT ?? 0,
-      netAmt: d.BILLBOARD_NET_AMT ?? 0,
-      explain: d.EXPLAIN ?? '',
+    const result = await fetchCanonicalDragonTiger(undefined, 1)
+    return [...result.buy.slice(0, 5), ...result.sell.slice(0, 5)].map((d) => ({
+      code: d.code,
+      name: d.name,
+      changePct: d.changePct,
+      reason: d.reason,
+      buyAmt: d.buyAmt,
+      sellAmt: d.sellAmt,
+      netAmt: d.netAmt,
+      explain: '',
     }))
-  } catch {
-    return []
+  } catch (err) {
+    console.warn('[HotList] 龙虎榜失败:', err instanceof Error ? err.message : err)
+    throw err
   }
 }
 
@@ -180,23 +210,79 @@ export async function fetchHotList(): Promise<HotListData> {
 
 async function fetchHotListFresh(): Promise<HotListData> {
   console.log('[HotList] Fetching hot stock rankings...')
+  const previous = hotListCache.peek()
 
   const [eastmoney, ths, dragonTiger] = await Promise.allSettled([
     fetchEastMoneyHot(),
-    fetchTHSHot(),
+    fetchThsWebHotList(),
     fetchDragonTiger(),
   ])
 
-  const emData = eastmoney.status === 'fulfilled' ? eastmoney.value : []
-  const thsData = ths.status === 'fulfilled' ? ths.value : []
-  const dtData = dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
+  const receivedAt = new Date().toISOString()
+  const asOf = receivedAt.slice(0, 10)
+  const failure = (result: PromiseSettledResult<unknown>, fallback: string) =>
+    result.status === 'rejected'
+      ? result.reason instanceof Error ? result.reason.message : String(result.reason)
+      : fallback
+  const emFailed = eastmoney.status === 'rejected'
+  const dtFailed = dragonTiger.status === 'rejected'
+  const keepEm = emFailed && (previous?.eastmoney.length ?? 0) > 0
+  const keepDt = dtFailed && (previous?.dragonTiger.length ?? 0) > 0
+  const emDetail = eastmoney.status === 'fulfilled' ? eastmoney.value.detail : null
+  const emNameWarning = emDetail === 'tencent'
+    ? 'East Money quote detail unavailable; names from Tencent'
+    : emDetail === 'missing'
+      ? 'East Money quote detail unavailable'
+      : ''
+  const sourceStatus = {
+    eastmoney: keepEm
+      ? staleSourceQuality('eastmoney', 'eastmoney', previous?.sourceStatus.eastmoney, failure(eastmoney, 'EastMoney unavailable'))
+      : eastmoney.status === 'fulfilled'
+      ? createComponentQuality('eastmoney', {
+        source: emDetail === 'tencent' ? 'eastmoney+tencent' : 'eastmoney',
+        status: emDetail === 'eastmoney' ? 'full' : 'degraded',
+        asOf,
+        receivedAt,
+        ...(emNameWarning ? { warnings: [emNameWarning], missingReasons: [emNameWarning] } : {}),
+      })
+      : createComponentQuality('eastmoney', {
+        source: 'eastmoney', status: 'unavailable', asOf, receivedAt,
+        warnings: [failure(eastmoney, 'EastMoney unavailable')],
+        missingReasons: [failure(eastmoney, 'EastMoney unavailable')],
+      }),
+    ths: ths.status === 'fulfilled'
+      ? createComponentQuality('ths', {
+        source: ths.value.source,
+        status: ths.value.status,
+        providerAt: ths.value.providerAt,
+        receivedAt: ths.value.receivedAt,
+        asOf: null,
+        ...(ths.value.status === 'empty' ? { warnings: ['THS returned a confirmed empty hourly hot list'] } : {}),
+      })
+      : createComponentQuality('ths', {
+        source: 'ths', status: 'unavailable', asOf, receivedAt,
+        warnings: [failure(ths, 'THS unavailable')],
+        missingReasons: [failure(ths, 'THS unavailable')],
+      }),
+    dragonTiger: keepDt
+      ? staleSourceQuality('dragonTiger', 'dragon-tiger', previous?.sourceStatus.dragonTiger, failure(dragonTiger, 'Dragon tiger unavailable'))
+      : dragonTiger.status === 'fulfilled'
+      ? createComponentQuality('dragonTiger', { source: 'dragon-tiger', status: 'full', asOf, receivedAt })
+      : createComponentQuality('dragonTiger', {
+        source: 'dragon-tiger', status: 'unavailable', asOf, receivedAt,
+        warnings: [failure(dragonTiger, 'Dragon tiger unavailable')],
+        missingReasons: [failure(dragonTiger, 'Dragon tiger unavailable')],
+      }),
+  }
+  const emData = keepEm ? previous!.eastmoney : eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
+  const thsData: HotStock[] = ths.status === 'fulfilled' ? ths.value.data : []
+  const dtData = keepDt ? previous!.dragonTiger : dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
 
-  // 三源全空 = 上游全挂。必须 throw 走 createCache 的 serve-stale,而不是
-  // 编造 mock 顶替——假龙虎榜金额会被 dailyReview 当真数据写进复盘存档。
-  // 部分成功照常返回,空的源由前端各自渲染空态。
-  if (emData.length === 0 && thsData.length === 0 && dtData.length === 0) {
-    throw new Error('HotList: all upstream sources returned empty')
+  // All three failed (as distinct from three observed empty lists): retain the
+  // cache's last-good response rather than replacing it with an empty success.
+  if (eastmoney.status === 'rejected' && ths.status === 'rejected' && dragonTiger.status === 'rejected') {
+    throw new Error('HotList: all upstream sources unavailable')
   }
 
-  return { eastmoney: emData, ths: thsData, dragonTiger: dtData }
+  return { eastmoney: emData, ths: thsData, dragonTiger: dtData, sourceStatus }
 }

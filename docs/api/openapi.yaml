@@ -3,7 +3,7 @@ info:
   title: Wax Wane · Trade Review API
   version: 0.1.0
   description: >
-    后端 Express 服务的 REST 接口(交易复盘系统 Wax Wane)。共 52 个端点,按职责分
+    后端 Express 服务的 REST 接口(交易复盘系统 Wax Wane)。共 53 个端点,按职责分
     6 组:Agent(LLM 流式代理 + 健康检查)、Market(多市场行情)、Analysis(基本面研报)、
     Database(交易/复盘 CRUD)、Memory(Agent 长期记忆)、Data/MCP(行情·新闻·宏观·RAG·GraphRAG)。
 
@@ -202,6 +202,32 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/LooseObject' }
         '500': { $ref: '#/components/responses/ErrorResponse' }
+
+  /api/moneyflow/replay:
+    get:
+      tags: [Market]
+      summary: 按本地观察时点离线回放单股龙虎榜因子（研究用途）
+      parameters:
+        - { in: query, name: date, required: true, schema: { type: string, format: date } }
+        - { in: query, name: code, required: true, schema: { type: string, pattern: '^[0-9]{6}$' } }
+        - { in: query, name: asOf, required: true, schema: { type: string, format: date-time } }
+        - { in: query, name: window, schema: { type: integer, enum: [1, 3, 5], default: 1 } }
+      responses:
+        '200':
+          description: 按交易日提供可复核的版本证据；不可用时 factor 为 null，绝不回填或按 0 计分。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, factor, coverage, manifest, replayHash]
+                properties:
+                  status: { type: string, enum: [available, verified-empty, unavailable] }
+                  factor: { type: [object, 'null'] }
+                  coverage: { type: object }
+                  manifest: { type: object }
+                  replayHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
 
   /api/highs:
     get:

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Response } from 'node-fetch'
 import { fetchWithProxy } from '../lib/llm'
-import { fetchSeatRankingPool } from './seatRankingPool'
+import { fetchSeatRankingPool, rosterFromEvidence } from './seatRankingPool'
 
 vi.mock('../lib/llm', () => ({ fetchWithProxy: vi.fn() }))
 
@@ -19,6 +19,16 @@ function reply(page: number, code: string, actualTradeDate = date, fallbackUsed 
 describe('historical seat ranking pool', () => {
   beforeEach(() => { vi.stubEnv('QUICKTINY_API_KEY', 'fixture-key'); vi.mocked(fetchWithProxy).mockReset() })
   afterEach(() => vi.unstubAllEnvs())
+
+  it('does not cache a complete multi-board ladder as the full pool', () => {
+    const stock = { code: '000001', name: '样本', consecutiveDays: 2 }
+    const archive = { asof: date, ashare: { limitUpCount: 2 },
+      kplLadder: { date, complete: true, coverage: 1, source: 'quicktiny', stocks: [stock] } }
+    expect(rosterFromEvidence(archive)).toBeNull()
+    const limitUpStocks = [stock, { code: '000002', name: '首板', consecutiveDays: 1 }]
+    expect(rosterFromEvidence({ ...archive, limitUpStocks: limitUpStocks.map(s => ({ ...s, consecutiveDays: 0 })) })).toBeNull()
+    expect(rosterFromEvidence({ ...archive, limitUpStocks })?.stocks).toEqual(limitUpStocks)
+  })
 
   it('requests first boards and retains all dated pages', async () => {
     vi.mocked(fetchWithProxy).mockResolvedValueOnce(reply(1, '000001')).mockResolvedValueOnce(reply(2, 'SZ000002'))

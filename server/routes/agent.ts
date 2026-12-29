@@ -9,6 +9,7 @@ import {
   anthropicToOpenAIStream,
 } from '../lib/llm'
 import { isDbReady } from '../db/pgDatabase'
+import { emFetchDebugState } from '../lib/emFetch'
 
 const router = Router()
 
@@ -176,6 +177,7 @@ router.get('/api/health', (_req, res) => {
     protocol,
     model: process.env.LLM_MODEL,
     db: isDbReady(),
+    eastmoney: emFetchDebugState(),
   })
 })
 

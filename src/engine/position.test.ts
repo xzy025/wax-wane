@@ -3,7 +3,7 @@ import {
   validateTrades,
   getPositionQuantities,
   reconstructPositions,
-  PositionState,
+  type PositionState,
 } from './position'
 import type { ParsedTrade } from '../types'
 

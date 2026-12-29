@@ -7,6 +7,7 @@ import {
   useActiveConversation,
 } from '../agentStore'
 import { runAgent } from '../agentLoop'
+import { getRelayHistory, relayCommand, relayExcerpt } from '../../services/relayHistory'
 import { useAppState } from '../../store'
 import { ChatMessage } from './ChatMessage'
 import { StreamingBubble } from './StreamingBubble'
@@ -331,6 +332,16 @@ export function ChatPanel({ t, language }: ChatPanelProps) {
       abortRef.current = controller
 
       try {
+        const command = !pastedImages.length && relayCommand(text)
+        if (command) {
+          // Keep local research documents out of the model and subsequent LLM history.
+          const report = await getRelayHistory(command.kind, command.date, controller.signal)
+          agentDispatch({
+            type: 'STREAM_TOKEN',
+            payload: { messageId: assistantMsgId, token: relayExcerpt(report) },
+          })
+          return
+        }
         const imagesToSend = pastedImages.length > 0 ? pastedImages : undefined
         console.log('[ChatPanel] Sending message with images:', imagesToSend?.length ?? 0)
         if (imagesToSend) {
@@ -533,7 +544,7 @@ export function ChatPanel({ t, language }: ChatPanelProps) {
             <Sparkle size={24} />
             <p>{t.ai?.chatPlaceholder ?? 'Ask a question about your trades'}</p>
             <div className="ai-quick-prompts">
-              {quickPrompts.map((prompt) => (
+              {(fundamentalMode ? quickPrompts : [...quickPrompts, '接力复盘', '竞价']).map((prompt) => (
                 <button
                   key={prompt}
                   className="ai-quick-prompt"

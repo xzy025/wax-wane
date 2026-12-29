@@ -10,7 +10,7 @@ export async function fetchWithTimeout(url: string, ms = 10_000, init: RequestIn
   const parentSignal = init.signal
   const abortFromParent = () => controller.abort()
   if (parentSignal) {
-    if (parentSignal.aborted) abortFromParent()
+    if (parentSignal.aborted) controller.abort()
     else parentSignal.addEventListener('abort', abortFromParent, { once: true })
   }
   try {

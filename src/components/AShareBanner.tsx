@@ -33,7 +33,12 @@ const INDEX_CONFIG: Record<string, { labelKey: keyof Translation['ashare']; char
 }
 
 function formatPrice(price: number): string {
-  return price.toFixed(2)
+  return Number.isFinite(price) ? price.toFixed(2) : '—'
+}
+
+function formatPct(pct: number): string {
+  if (!Number.isFinite(pct)) return '—'
+  return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`
 }
 
 function formatVolume(vol: number): string {
@@ -97,8 +102,8 @@ function tempStyle(temp: number, s: Translation['sentiment']): { color: string; 
 }
 
 export default function AShareBanner({ t, date }: AShareBannerProps) {
-  const { data, loading, error, lastUpdated, refresh } = useAShareData(date)
-  const { data: sentiment, refresh: refreshSentiment } = useSentiment(date)
+  const { data, loading, error, lastUpdated, status, refresh } = useAShareData(date)
+  const { data: sentiment, status: sentimentStatus, refresh: refreshSentiment } = useSentiment(date)
   const { data: highs, refresh: refreshHighs } = useHighs(date)
   const hasData = !!data
   const [prevHighExpanded, setPrevHighExpanded] = useState(false)
@@ -112,10 +117,18 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
     refreshHighs()
   }
 
-  const score = data
+  // A partial volume history alone does not invalidate fresh breadth + limit pools.
+  const quality = data?.quality
+  const inputsReady = status === 'full' || (status === 'degraded' && quality &&
+    [quality.limitUp, quality.limitDown, quality.breadth].every(item => item?.status === 'full' && !item.stale))
+  const showSentiment = sentimentStatus !== 'stale' && sentimentStatus !== 'unavailable' &&
+    (sentiment?.source !== 'derived' || inputsReady)
+  const score = data && inputsReady
     ? calcProfitabilityScore(data.limitUpCount, data.limitDownCount, data.advance, data.decline)
-    : 0
-  const adRatio = data && data.decline > 0 ? (data.advance / data.decline).toFixed(2) : '--'
+    : null
+  const adRatio = data && data.advance != null && data.decline != null && data.decline > 0
+    ? (data.advance / data.decline).toFixed(2)
+    : '--'
 
   return (
     <>
@@ -138,6 +151,13 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
             </span>
           )}
           {error && hasData && <span style={{ color: 'var(--red)' }}>{t.ashare.error}</span>}
+          {status === 'stale' && hasData && <span style={{ color: 'var(--orange)' }}>{t.ashare.stale}</span>}
+          {sentiment && (!showSentiment || sentimentStatus === 'degraded') && (
+            <span style={{ color: 'var(--orange)' }}>
+              {t.sentiment.temperature}: {showSentiment ? t.ashare.partial : t.ashare.unavailable}
+            </span>
+          )}
+          {status === 'degraded' && hasData && <span style={{ color: 'var(--orange)' }}>{t.ashare.partial}</span>}
         </div>
         {/* Index cards */}
         {loading && !hasData ? (
@@ -151,7 +171,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
           data.indices.map((idx) => {
             const config = INDEX_CONFIG[idx.code]
             if (!config) return null
-            const isUp = idx.changePct >= 0
+            const isUp = Number.isFinite(idx.changePct) && idx.changePct >= 0
             const ChangeIcon = isUp ? TrendUp : TrendDown
 
             return (
@@ -166,8 +186,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
                 <div className={`ashare-index-price ${isUp ? 'up' : 'down'}`}>{formatPrice(idx.price)}</div>
                 <div className={`ashare-index-change ${isUp ? 'up' : 'down'}`}>
                   <ChangeIcon size={12} aria-hidden="true" />
-                  {isUp ? '+' : ''}
-                  {idx.changePct.toFixed(2)}%
+                  {formatPct(idx.changePct)}
                 </div>
                 <div className="ashare-index-vol">{formatVolume(idx.turnover)}</div>
               </a>
@@ -195,7 +214,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <ArrowUp size={14} aria-hidden="true" className="ashare-stat-icon up" />
               <div>
                 <div className="ashare-stat-label">{t.ashare.limitUp}</div>
-                <div className="ashare-stat-value up">{data.limitUpCount}</div>
+                <div className="ashare-stat-value up">{data.limitUpCount ?? '—'}</div>
               </div>
             </div>
 
@@ -203,7 +222,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <ArrowDown size={14} aria-hidden="true" className="ashare-stat-icon down" />
               <div>
                 <div className="ashare-stat-label">{t.ashare.limitDown}</div>
-                <div className="ashare-stat-value down">{data.limitDownCount}</div>
+                <div className="ashare-stat-value down">{data.limitDownCount ?? '—'}</div>
               </div>
             </div>
 
@@ -214,7 +233,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
                   {t.ashare.advance}/{t.ashare.decline}
                 </div>
                 <div className="ashare-stat-value">
-                  <span className="up">{data.advance}</span>/<span className="down">{data.decline}</span>
+                  <span className="up">{data.advance ?? '—'}</span>/<span className="down">{data.decline ?? '—'}</span>
                 </div>
               </div>
             </div>
@@ -232,9 +251,9 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <div>
                 <div className="ashare-stat-label">{t.ashare.promotionRate}</div>
                 <div className="ashare-stat-value">
-                  {data.promotedCount}/{data.promotionTotal}{' '}
+                  {data.promotedCount ?? '—'}/{data.promotionTotal ?? '—'}{' '}
                   <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
-                    {data.promotionRate}%
+                    {data.promotionRate == null ? '—' : `${data.promotionRate}%`}
                   </span>
                 </div>
               </div>
@@ -255,7 +274,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <div>
                 <div className="ashare-stat-label">{t.ashare.prevHigh}</div>
                 <div className="ashare-stat-value">
-                  {highs?.prevHigh.count ?? 0}
+                  {highs?.prevHigh.count ?? '—'}
                   {(highs?.prevHigh.stocks.length ?? 0) > 0 &&
                     (prevHighExpanded ? (
                       <CaretUp size={12} style={{ marginLeft: 4, verticalAlign: 'middle' }} />
@@ -281,7 +300,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               <div>
                 <div className="ashare-stat-label">{t.ashare.high52w}</div>
                 <div className="ashare-stat-value">
-                  {highs?.high52w.count ?? 0}
+                  {highs?.high52w.count ?? '—'}
                   {(highs?.high52w.stocks.length ?? 0) > 0 &&
                     (high52wExpanded ? (
                       <CaretUp size={12} style={{ marginLeft: 4, verticalAlign: 'middle' }} />
@@ -292,42 +311,45 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
               </div>
             </div>
 
-            <div className={`ashare-score ${getProfitabilityClass(score)}`}>
+            <div className={`ashare-score ${score == null ? '' : getProfitabilityClass(score)}`}>
               <Gauge size={14} aria-hidden="true" />
               <div>
                 <div className="ashare-stat-label">{t.ashare.profitability}</div>
                 <div className="ashare-score-value">
-                  {score}
+                  {score ?? '—'}
                   <span className="ashare-score-unit">/100</span>
                 </div>
-                <div className="ashare-score-label">{getProfitabilityLabel(t, score)}</div>
+                <div className="ashare-score-label">{score == null ? t.ashare.unavailable : getProfitabilityLabel(t, score)}</div>
               </div>
             </div>
 
             {/* Merged sentiment metrics (开盘啦): only the items A-share banner lacked. */}
-            {sentiment && (
+            {sentiment && showSentiment && (
               <>
                 <div className="ashare-stat">
                   <Fire size={14} aria-hidden="true" className="ashare-stat-icon up" />
                   <div>
                     <div className="ashare-stat-label">{t.sentiment.yestLimitPerf}</div>
-                    <div className={`ashare-stat-value ${sentiment.yestLimitPerf >= 0 ? 'up' : 'down'}`}>
-                      {sentiment.yestLimitPerf >= 0 ? '+' : ''}
-                      {sentiment.yestLimitPerf.toFixed(2)}%
+                    <div className={`ashare-stat-value ${sentiment.yestLimitPerf != null && sentiment.yestLimitPerf >= 0 ? 'up' : 'down'}`}>
+                      {sentiment.yestLimitPerf == null ? '—' : <>
+                        {sentiment.yestLimitPerf >= 0 ? '+' : ''}
+                        {sentiment.yestLimitPerf.toFixed(2)}%
+                      </>}
                     </div>
                   </div>
                 </div>
 
                 {(() => {
-                  const { color, label } = tempStyle(sentiment.temperature, t.sentiment)
+                  const temp = sentiment.temperature
+                  const style = temp == null ? { color: 'var(--muted)', label: t.ashare.unavailable } : tempStyle(temp, t.sentiment)
                   return (
                     <div className="ashare-stat" title={t.sentiment.source}>
-                      <Thermometer size={14} aria-hidden="true" className="ashare-stat-icon" style={{ color }} />
+                      <Thermometer size={14} aria-hidden="true" className="ashare-stat-icon" style={{ color: style.color }} />
                       <div>
                         <div className="ashare-stat-label">{t.sentiment.temperature}</div>
-                        <div className="ashare-stat-value" style={{ color }}>
-                          {sentiment.temperature}
-                          <span style={{ marginLeft: 4, fontSize: '0.78rem' }}>{label}</span>
+                        <div className="ashare-stat-value" style={{ color: style.color }}>
+                          {temp ?? '—'}
+                          <span style={{ marginLeft: 4, fontSize: '0.78rem' }}>{style.label}</span>
                         </div>
                       </div>
                     </div>

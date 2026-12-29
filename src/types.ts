@@ -28,6 +28,10 @@ export type TradeStrategy = '' | 'Pullback' | 'Index beta' | 'Breakout' | 'Rever
  * ```
  */
 export interface TradeGroup {
+  /** Opening execution, independent of array index and date-range filters. */
+  readonly openTradeId?: string
+  /** Sum of gross purchase and sale amounts, excluding fees. */
+  readonly turnover?: number
   readonly id: string
   readonly code: string
   readonly name: string
@@ -61,7 +65,18 @@ export interface Translation {
   language: { label: string; zh: string; en: string }
   rotation: {
     searchPlaceholder: string
-    category: { label: string; industry: string; concept: string }
+    category: { label: string; theme: string; industry: string; concept: string }
+    source: { label: string; all: string; direct: string; reconstructed: string }
+    quality: {
+      direct: string
+      reconstructed: string
+      coverage: string
+      degraded: string
+      source: string
+      date: string
+      sectors: string
+      volumeProgress: string
+    }
     longLabel: string
     shortLabel: string
     dayN: string
@@ -74,7 +89,9 @@ export interface Translation {
     up: string
     down: string
     shortUpShare: string
+    shortOutperformShare: string
     legend: string
+    legendQuickTiny: string
     lastUpdated: string
     quads: {
       hs: { tag: string; meaning: string }
@@ -82,7 +99,9 @@ export interface Translation {
       hw: { tag: string; meaning: string }
       lw: { tag: string; meaning: string }
     }
-    card: { long: string; today: string }
+    card: { long: string; today: string; position: string; volume: string; stocks: string }
+    outperform: string
+    underperform: string
     drill: {
       title: string
       hint: string
@@ -93,6 +112,9 @@ export interface Translation {
       breakout: string
       trigger: string
       topMovers: string
+      strategyHits: string
+      allMembers: string
+      hideMembers: string
     }
     structure: {
       title: string
@@ -165,6 +187,49 @@ export interface Translation {
       empty: string
       loadFail: string
       legend: string
+      sourceDisclosure: string
+      sourceEastmoney: string
+      sourceState: {
+        em: string
+        kpl: string
+        live: string
+        recon: string
+        down: string
+        off: string
+      }
+      rhythm: {
+        title: string
+        benchmark: string
+        active: string
+        strongToday: string
+        breadth: {
+          expansion: string
+          rotation: string
+          contraction: string
+        }
+        groups: {
+          first: { title: string; hint: string }
+          second: { title: string; hint: string }
+          core: { title: string; hint: string }
+          mature: { title: string; hint: string }
+          reset: { title: string; hint: string }
+        }
+        stages: {
+          launch1: string
+          reflow1: string
+          day2: string
+          day3: string
+          late: string
+          divergence: string
+          reset: string
+          adjust: string
+        }
+        guideTitle: string
+        flow: string
+        order: string
+        caveat: string
+        boardLinkTitle: string
+      }
     }
   }
   themes: {
@@ -174,6 +239,7 @@ export interface Translation {
     refresh: string
     loadFail: string
     noData: string
+    partial: string
     upDown: string
     lastUpdated: string
     limitUp: string
@@ -197,6 +263,14 @@ export interface Translation {
     }
   }
   moneyflow: {
+    provisional: string
+    complete: string
+    previous: string
+    partial: string
+    archiveError: string
+    legacy: string
+    exchange: string
+    saved: string
     title: string
     hint: string
     tradeDate: string
@@ -219,6 +293,11 @@ export interface Translation {
     daysSuffix: string
     conceptAll: string
     buyTitle: string
+    resonanceTitle: string
+    resonanceEmpty: string
+    resonanceBuy: string
+    instNet: string
+    hotNet: string
     sellTitle: string
     dealAmt: string
     reasonLabel: string
@@ -313,6 +392,9 @@ export interface Translation {
     doneTitle: string
     doneCount: string
     doneWarnings: string
+    storageWarning: string
+    doneSkipped: string
+    ambiguous: string
     importMore: string
     columnMappingTitle: string
     columnMappingDesc: string
@@ -465,6 +547,9 @@ export interface Translation {
     yesterday: string
   }
   ashare: {
+    stale: string
+    partial: string
+    unavailable: string
     shIndex: string
     szIndex: string
     chiNext: string
@@ -535,6 +620,317 @@ export interface Translation {
     loading: string
     error: string
     retry: string
+  }
+  ladder: {
+    single: string
+    list: string
+    refresh: string
+    import: string
+    date: string
+    allThemes: string
+    firstBoard: string
+    firstSealShort: string
+    boards: string
+    empty: string
+    loading: string
+    loadFail: string
+    archiveUnavailable: string
+    archiveUnavailableHint: string
+    importOk: string
+    importFail: string
+    limitUp: string
+    limitDown: string
+    breakRate: string
+    promotionRate: string
+    maxBoards: string
+    source: string
+    quality: string
+    degraded: string
+    archived: string
+    firstBoardScan: {
+      title: string
+      subtitle: string
+      statuses: Record<'live' | 'closed' | 'unavailable', string>
+      window: string
+      minutes: string
+      scanCount: string
+      newCount: string
+      lastScan: string
+      stExcluded: string
+      firstSeal: string
+      turnover: string
+      amount: string
+      price: string
+      empty: string
+      closedEmpty: string
+      unavailableEmpty: string
+    }
+    v2: {
+      lanes: string
+      research: string
+      dominantLane: string
+      dominant: string
+      supply: string
+      historyRate: string
+      themeCoverage: string
+      sealStability: string
+      candidates: string
+      candidateScope: string
+      candidateEmpty: string
+      stage: string
+      stages: Record<'pending' | 'auction' | 'open' | 'settled', string>
+      nextStates: Record<
+        'pending' | 'auction-qualified' | 'confirmed' | 'waiting' | 'blocked' | 'rejected',
+        string
+      >
+      auctionSnapshotMissing: string
+      lane: string
+      promotionScore: string
+      tradabilityScore: string
+      dragonIdentity: string
+      baseScore: string
+      auctionScore: string
+      openScore: string
+      liveScore: string
+      turnover: string
+      legacyEvidence: string
+      promotionEvidence: string
+      tradabilityEvidence: string
+      factorLane: string
+      factorPopularity: string
+      factorAccessibility: string
+      factorTurnoverCapacity: string
+      factorLiquidity: string
+      factorStructure: string
+      factorReopen: string
+      floatCap: string
+      amountFloatRatio: string
+      effectiveTurnover: string
+      amountPercentile: string
+      popularity: string
+      followers: string
+      auctionDirection: string
+      processSamples: string
+      coverage: string
+      marketStyle: string
+      unavailable: string
+      topFiveConcentration: string
+      weightedShare: string
+      confidence: string
+      dataSources: string
+      themeAuctionRank: string
+      directionState: string
+      score: string
+      positiveRate: string
+      weightedGap: string
+      coreAssist: string
+      assists: string
+      topAuctionAmount: string
+      auctionStates: Record<
+        'leading' | 'resonant' | 'isolated-one-price' | 'weak' | 'unavailable',
+        string
+      >
+      outcomeReview: string
+      formalPromotionRate: string
+      waitOpenRate: string
+      population: string
+      outcomeState: string
+      tradable: string
+      openClose: string
+      populations: Record<'formal' | 'wait-open', string>
+      outcomeStates: Record<'promoted' | 'failed' | 'unresolved', string>
+      yes: string
+      no: string
+      auctionBriefs: string
+      auctionBriefSchedule: string
+      briefPhases: Record<'auction-final' | 'open-confirmation', string>
+      deliveryStates: Record<'pending' | 'sent' | 'failed' | 'disabled' | 'not-configured', string>
+      strength: string
+      direction: string
+      generationMode: string
+      generationModes: Record<'rules' | 'rules-ai-polished', string>
+      briefDetails: string
+      briefPending: string
+    }
+    v4: {
+      roleMap: string
+      roleMapSubtitle: string
+      heightTiers: Record<'high' | 'middle' | 'low', string>
+      marketRoles: Record<'space-leader' | 'co-space-leader' | 'high-anchor' | 'normal', string>
+      themeRoles: Record<
+        'theme-position-leader' | 'co-theme-position-leader' | 'core-assistant' | 'follower',
+        string
+      >
+      lifecycles: Record<
+        'acceleration' | 'consensus' | 'divergence' | 'broken-maintain' | 'repair-relaunch' | 'ebb',
+        string
+      >
+      positionDelta: string
+      followers: string
+      riskRadar: string
+      riskRadarSubtitle: string
+      marketRisk: string
+      marketRiskStates: Record<'normal' | 'elevated' | 'severe', string>
+      eventActions: Record<'hard-block' | 'risk-cap' | 'theme-adjust' | 'informational', string>
+      noRiskEvents: string
+      highBoardRisk: string
+      highBoardSubtitle: string
+      appetiteStates: Record<'expansion' | 'divergence' | 'contraction' | 'panic', string>
+      nuclearRate: string
+      onePriceRetention: string
+      vwapHold: string
+      resealRate: string
+      highLowSwitch: string
+      eventReaction: string
+      reactionStates: Record<'absorbed' | 'neutral' | 'amplified' | 'unavailable', string>
+      rawRate: string
+      adjustedRate: string
+      sample: string
+      confidenceLevels: Record<'low' | 'medium' | 'high', string>
+    }
+    v5: {
+      marketGate: string
+      marketGateSubtitle: string
+      gateStates: Record<'normal' | 'cautious' | 'restricted' | 'frozen', string>
+      externalRisk: string
+      domesticRisk: string
+      domesticConfirmed: string
+      notConfirmed: string
+      overnightContext: string
+      asiaContext: string
+      macroContext: string
+      themePermissions: string
+      permissionStates: Record<'allowed' | 'conditional' | 'blocked', string>
+      riskClasses: Record<'high-beta' | 'defensive' | 'cyclical' | 'neutral', string>
+      independent: string
+      environmentAdjustment: string
+      decisionScore: string
+      noSnapshot: string
+    }
+    v6: {
+      repairStructure: string
+      repairSubtitle: string
+      repairStates: Record<
+        | 'unconfirmed'
+        | 'broad-repair'
+        | 'weight-led-repair'
+        | 'small-cap-repair'
+        | 'mixed'
+        | 'risk-continuation',
+        string
+      >
+      largeCap: string
+      smallCap: string
+      sizeSpread: string
+      advanceRate: string
+      largeCapAmountShare: string
+      confidence: string
+      displayOnly: string
+      sizeBucket: string
+      sizeBuckets: Record<'small' | 'mid' | 'large' | 'unknown', string>
+      liquidityStyleAdjustment: string
+    }
+    v7?: {
+      expectation: string
+      expectationSubtitle: string
+      sequence: string
+      sequenceDataQuality: string
+      qingshan: string
+      primaryPath: string
+      probabilities: string
+      confidence: string
+      expectedOpen: string
+      expectedTouch: string
+      expectedReopen: string
+      allowed: string
+      prohibited: string
+      match: string
+      matchStatuses: Record<'met' | 'partial' | 'violated' | 'unavailable', string>
+      sentimentQuant: string
+      sentimentSubtitle: string
+      emotionScore: string
+      marketScore: string
+      combinedScore: string
+      relayWeight: string
+      gate: string
+      gateStates: Record<'NORMAL' | 'HOT' | 'JOINT_CLIMAX' | 'UNAVAILABLE', string>
+      crowding: string
+      unavailable: string
+      noNewRelay: string
+      researchOnly: string
+    }
+    badges: {
+      margin: string
+      chiNext: string
+      onePrice: string
+      tBoard: string
+    }
+    filters: {
+      state: string
+      board: string
+      height: string
+      all: string
+      main: string
+      twenty: string
+    }
+    states: Record<'candidate' | 'waiting' | 'observe' | 'exclude', string>
+    phases: Record<'ice' | 'repair' | 'climax' | 'ebb' | 'unavailable', string>
+    roles: Record<
+      'space-leader' | 'theme-leader' | 'first-pioneer' | 'mid-ladder' | 'follower',
+      string
+    >
+    shapes: Record<
+      | 'low-platform-breakout'
+      | 'platform-breakout'
+      | 'trend-platform'
+      | 'low-oversold-reversal'
+      | 'event-reversal'
+      | 'high-new-high'
+      | 'non-platform-breakout'
+      | 'insufficient',
+      string
+    >
+    table: {
+      rank: string
+      stock: string
+      state: string
+      role: string
+      theme: string
+      shape: string
+      volume: string
+      position: string
+      firstSeal: string
+      opens: string
+      trigger: string
+      risk: string
+    }
+    detail: {
+      title: string
+      close: string
+      score: string
+      market: string
+      theme: string
+      ladder: string
+      technical: string
+      fundFlow: string
+      seal: string
+      trigger: string
+      invalidation: string
+      evidence: string
+      warnings: string
+      penalty: string
+      amountRatio: string
+      range20: string
+      position120: string
+      episodeReturn: string
+      onset: string
+      limitReason: string
+      kaipanlaSource: string
+      reasonLoading: string
+      reasonUnavailable: string
+      marketRole: string
+      hotReason: string
+    }
   }
   agent: {
     title: string
@@ -644,11 +1040,36 @@ export interface Translation {
     desc: string
     scan: string
     scanTip: string
+    intradayScan: string
+    intradayScanTip: string
+    intradayScanUnavailable: string
+    intradayScanning: string
+    closeScan: string
+    closeScanTip: string
+    closeScanUnavailable: string
+    closeScanning: string
+    intradayProvisional: string
+    closeConfirmed: string
+    provisionalBadge: string
+    quoteAsOf: string
+    qualitySources: string
+    quoteCoverage: string
+    historyCoverage: string
+    crossAgreement: string
+    retainedSnapshot: string
     dailySaved: string
     dailySaveFail: string
+    dailySaveStageScan: string
+    dailySaveStageForward: string
+    dailySaveStageStructure: string
+    dailySaveStageReview: string
     scanning: string
     lastUpdated: string
     dataAsof: string
+    scanAsof: string
+    scannedAt: string
+    marketDataLagged: string
+    marketDataCoverage: string
     cached: string
     degraded: string
     staleScanning: string
@@ -660,9 +1081,62 @@ export interface Translation {
     scanned: string
     truncatedNote: string
     disclaimer: string
-    tabs: { newHigh: string; pullback: string; highDiv: string; volBreak: string; fundRes: string; bhold: string; trendNew: string; trendWatch: string; accum: string; orgSurvey: string; track: string }
-    groups: { breakout: string; breakoutCont: string; trigger: string; watch: string; persistentHigh: string; pullback: string; highdiv: string; volbreak: string; fundres: string; bhold: string; bholdWatch: string; trendnew: string; trendwatch: string; accum: string; orgSurvey: string }
+    tabs: {
+      newHigh: string
+      pullback: string
+      highDiv: string
+      volBreak: string
+      bigBreak: string
+      fundRes: string
+      bhold: string
+      trendNew: string
+      trendWatch: string
+      accum: string
+      accumNew: string
+      accumPileStall: string
+      accumContinuous: string
+      accumOther: string
+      resilience: string
+      instAccum: string
+      orgSurvey: string
+      track: string
+      mcpUniverse: string
+    }
+    groups: {
+      breakout: string
+      breakoutCont: string
+      trigger: string
+      watch: string
+      persistentHigh: string
+      pullback: string
+      highdiv: string
+      volbreak: string
+      bigbreak: string
+      bigbreakWatch: string
+      fundres: string
+      bhold: string
+      bholdWatch: string
+      trendnew: string
+      trendwatch: string
+      accum: string
+      resilience: string
+      instAccum: string
+      orgSurvey: string
+    }
     phNote: string
+    resilienceDesc: string
+    resilienceCard: {
+      benchmark: string
+      relative: string
+      vwap: string
+      closeLocation: string
+      mainInflow: string
+      fundingAdjustment: string
+      volumeRatio: string
+      turnover: string
+      lhb: string
+      research: string
+    }
     hdDesc: string
     hdCard: {
       nh: string
@@ -709,6 +1183,38 @@ export interface Translation {
       pos: string
       days: string
       ma5ok: string
+    }
+    bbDesc: string
+    bbCard: {
+      resistance: string
+      breakPct: string
+      attempts: string
+      span: string
+      volume: string
+      volumeConfirmation: string
+      volumeLevel: { weak: string; effective: string; strong: string }
+      historyVolume: string
+      floorRise: string
+      closeStrength: string
+      entry: string
+      stop: string
+      target: string
+      rr: string
+      plan: string
+      times: string
+      days: string
+      recordVolume: string
+      limitUp: string
+      locked: string
+      noMa: string
+      watchState: string
+      nearBand: string
+      insideBand: string
+      watchVolume: string
+      bullish: string
+      rising: string
+      startDate: string
+      watchNote: string
     }
     frDesc: string
     frCard: {
@@ -794,6 +1300,11 @@ export interface Translation {
     acDesc: string
     acCard: {
       vol: string
+      volumeState: string
+      newVolume: string
+      continuous: string
+      volumePileStall: string
+      demandDominant: string
       flat: string
       flatOk: string
       consol: string
@@ -801,11 +1312,58 @@ export interface Translation {
       pos: string
       days: string
       monitorNote: string
+      stairNote: string
+      box: string
+      stair: string
+      bullish: string
+      rising: string
+      locked: string
       holderDown: string
       holderUp: string
       holderTip: string
     }
+    iaDesc: string
+    iaCard: {
+      flow5: string
+      flow10: string
+      flow30: string
+      persistence: string
+      position: string
+      rs20: string
+      survey: string
+      confirmed: string
+      watch: string
+      confirm: string
+      stop: string
+      target: string
+      days: string
+      orgs: string
+      disclaimer: string
+      empty: string
+      refresh: string
+    }
     osDesc: string
+    muDesc: string
+    muBoard: {
+      disclaimer: string
+      empty: string
+      multiHitTitle: string
+      multiHitDesc: string
+      groupTitle: string
+      colName: string
+      colHits: string
+      colStrategy: string
+      asOf: string
+      provider: string
+      generatedAt: string
+      unionSize: string
+      collected: string
+      truncated: string
+      shadowNote: string
+      refresh: string
+      loadFail: string
+      noData: string
+    }
     osBoard: {
       title: string
       disclaimer: string
@@ -826,6 +1384,7 @@ export interface Translation {
       attack: string
       caution: string
       retreat: string
+      unavailable: string
       temp: string
       limitUp: string
       breakRate: string
@@ -955,6 +1514,11 @@ export interface ReviewNote {
 }
 
 export interface ParsedTrade {
+  /** Persisted once. Neither row identity nor import identity changes on a manual edit. */
+  readonly ledgerId?: string
+  readonly importKey?: string
+  /** A migrated review stays attached to its opening fill even if a cycle temporarily disappears. */
+  readonly reviewGroupId?: string
   readonly tradeDate: string
   readonly stockCode: string
   readonly stockName: string
