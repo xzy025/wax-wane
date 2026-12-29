@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowClockwise, Lightning } from 'phosphor-react'
 import { useNewsFlash, type NewsFlashItem } from '../hooks/useNewsFlash'
+import { GlassButton } from '../components/liquid-glass'
 import type { Translation } from '../types'
 
 const SUMMARY_COLLAPSED = 92 // 摘要折叠长度(字),点击展开全文
@@ -69,10 +70,9 @@ export default function NewsFlashPanel({ t }: { t: Translation }) {
           {data && data.sources.cls === false && <span className="sc-save-fail-badge">⚠ {SOURCE_LABEL.cls}{fl.sourceDown}</span>}
           {data && !data.sources.sina && <span className="sc-save-fail-badge">⚠ {SOURCE_LABEL.sina}{fl.sourceDown}</span>}
         </span>
-        <button className="sc-scan-btn" onClick={refresh} disabled={loading}>
-          <ArrowClockwise size={15} className={loading ? 'spin' : ''} />
+        <GlassButton size="md" onClick={refresh} disabled={loading} icon={<ArrowClockwise className={loading ? 'spin' : ''} />}>
           {fl.refresh}
-        </button>
+        </GlassButton>
       </div>
       <p className="themes-desc">{fl.desc}</p>
 

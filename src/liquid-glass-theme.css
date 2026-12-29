@@ -1,0 +1,882 @@
+/* ============================================================================
+   Wax Wane — Apple Liquid Glass Spatial Design System
+   Inspired by bilalgursen/liquid-glass (WebGL2 optical refraction + spring physics)
+   Rules followed:
+   1. Real WebGL2 Liquid Glass on interactive controls (GlassButton, GlassTabs,
+      GlassLens, GlassButtonGroup, GlassBadge, GlassCard, GlassTabBar).
+   2. Calm, luminous Apple spatial frosted panels for structural content & tables.
+   3. Rich atmospheric backdrop gradients so clear glass always has depth to bend.
+   4. Concentric corner radii, specular top-rim lighting, tabular financial nums,
+      and WCAG-safe contrast with reduced-motion / reduced-transparency fallbacks.
+   ============================================================================ */
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Deep Apple spatial dark palette */
+  --bg: #070a12;
+  --surface: rgba(15, 22, 36, 0.78);
+  --surface-glass: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(18, 26, 44, 0.56) 36%,
+    rgba(11, 16, 28, 0.68) 100%
+  );
+  --surface-glass-elevated: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.115) 0%,
+    rgba(22, 32, 54, 0.68) 42%,
+    rgba(13, 19, 34, 0.8) 100%
+  );
+  --surface-soft: rgba(255, 255, 255, 0.05);
+
+  /* Crisp typography contrast on dark glass */
+  --ink: #f4f7fc;
+  --muted: #94a3ba;
+
+  /* Specular glass hairlines */
+  --line: rgba(255, 255, 255, 0.095);
+  --line-strong: rgba(255, 255, 255, 0.175);
+  --specular-top:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --specular-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+
+  /* Apple system accents tuned for optical clarity on obsidian glass */
+  --blue: #409cff;
+  --blue-rgb: 64, 156, 255;
+  --blue-soft: rgba(64, 156, 255, 0.15);
+  --blue-hover: #64b0ff;
+  --blue-active: #2580eb;
+  --blue-bright: #75baff;
+
+  --cyan: #36ddf0;
+  --cyan-rgb: 54, 221, 240;
+  --cyan-soft: rgba(54, 221, 240, 0.14);
+
+  /* A-share semantic palette (red up / green down) */
+  --red: #ff566a;
+  --red-rgb: 255, 86, 106;
+  --red-soft: rgba(255, 86, 106, 0.15);
+  --green: #30df78;
+  --green-rgb: 48, 223, 120;
+  --green-soft: rgba(48, 223, 120, 0.15);
+  --orange: #ffb048;
+  --orange-soft: rgba(255, 176, 72, 0.15);
+
+  /* Optical blur & ambient spatial elevation */
+  --blur: blur(26px) saturate(185%);
+  --blur-heavy: blur(36px) saturate(210%);
+  --shadow:
+    0 10px 34px -8px rgba(0, 0, 0, 0.54),
+    0 2px 10px -2px rgba(0, 0, 0, 0.34);
+  --shadow-lg:
+    0 28px 70px -14px rgba(0, 0, 0, 0.76),
+    0 6px 20px -4px rgba(0, 0, 0, 0.44);
+  --glow-blue:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 0 0 1px rgba(64, 156, 255, 0.42),
+    0 10px 28px -8px rgba(64, 156, 255, 0.32);
+  --gradient-blue: linear-gradient(140deg, #4ba3ff 0%, #2b7fff 55%, #2ecce0 100%);
+  --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Liquid Glass tab-bar accent token */
+  --tab-bar-accent: #75baff;
+}
+
+/* ============================================================================
+   Layer 0 — Living Spatial Dark Canvas (Gives Clear Glass Real Depth to Bend)
+   Removes flat grid lines and creates atmospheric Apple spatial luminance
+   ============================================================================ */
+.app-shell {
+  position: relative;
+  background:
+    radial-gradient(920px 620px at 8% -8%, rgba(45, 125, 255, 0.24), transparent 62%),
+    radial-gradient(760px 580px at 94% 12%, rgba(42, 206, 232, 0.16), transparent 60%),
+    radial-gradient(880px 640px at 78% 106%, rgba(88, 108, 255, 0.15), transparent 62%),
+    radial-gradient(620px 440px at 18% 96%, rgba(255, 156, 68, 0.08), transparent 60%),
+    linear-gradient(180deg, #090e1a 0%, #070a12 52%, #060911 100%);
+  background-size: auto;
+}
+
+/* ============================================================================
+   Apple Typography & Financial Numeric Precision
+   ============================================================================ */
+h1 {
+  font-size: 1.88rem;
+  font-weight: 720;
+  letter-spacing: -0.028em;
+  line-height: 1.14;
+  color: var(--ink);
+}
+
+h2 {
+  font-size: 1.06rem;
+  font-weight: 680;
+  letter-spacing: -0.018em;
+  color: var(--ink);
+}
+
+h3 {
+  letter-spacing: -0.014em;
+  color: var(--ink);
+}
+
+.eyebrow {
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  color: rgba(132, 194, 255, 0.86);
+}
+
+.mono,
+.metric-card strong,
+.dt-stat-value,
+.theme-card .theme-avg,
+.ashare-index-price,
+.macro-item-value,
+.positive-text,
+.negative-text,
+.quant-metric-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Desktop Sidebar — Apple macOS Translucent Floating Glass Rail
+   ============================================================================ */
+.sidebar {
+  gap: 20px;
+  padding: 20px 16px;
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(14, 20, 34, 0.62) 24%,
+    rgba(10, 15, 26, 0.72) 100%
+  );
+  backdrop-filter: var(--blur-heavy);
+  -webkit-backdrop-filter: var(--blur-heavy);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.05),
+    12px 0 36px -18px rgba(0, 0, 0, 0.6);
+}
+
+.brand {
+  padding: 4px 6px;
+}
+
+.brand-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--gradient-blue);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.25),
+    0 8px 22px -6px rgba(64, 156, 255, 0.55);
+}
+
+.brand strong {
+  font-size: 1rem;
+  font-weight: 740;
+  letter-spacing: -0.02em;
+}
+
+.brand span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.nav-section-label {
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(164, 180, 206, 0.66);
+  padding: 0 10px;
+}
+
+.nav-list {
+  gap: 4px;
+}
+
+.nav-item {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 0.88rem;
+  font-weight: 640;
+  color: rgba(215, 224, 240, 0.74);
+  transition:
+    background 0.22s var(--spring-ease),
+    color 0.2s ease,
+    box-shadow 0.24s var(--spring-ease),
+    transform 0.16s var(--spring-ease);
+}
+
+.nav-item:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.068);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.nav-item:active {
+  transform: scale(0.98);
+}
+
+/* Apple glass capsule active state — replaces harsh vertical neon bar */
+.nav-item.active {
+  color: #ffffff;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.155) 0%,
+    rgba(64, 156, 255, 0.18) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 0 0 1px rgba(120, 186, 255, 0.28),
+    0 6px 18px -6px rgba(30, 110, 255, 0.42);
+}
+
+.nav-item.active svg {
+  color: var(--blue-bright);
+}
+
+.nav-item.active::before {
+  display: none;
+}
+
+.sidebar-card {
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(14, 21, 36, 0.55));
+  box-shadow: var(--specular-top);
+}
+
+.sidebar-card strong {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* ============================================================================
+   Topbar & Liquid Glass Controls (SegmentedControl + GlassLens + GlassTabs)
+   ============================================================================ */
+.topbar {
+  padding-bottom: 4px;
+  margin-bottom: 22px;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.segmented-shell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.segmented-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+/* Real WebGL2 GlassLens segmented track */
+.segmented.lg-segmented {
+  position: relative;
+  display: inline-grid;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(15, 22, 36, 0.56);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 20px -8px rgba(0, 0, 0, 0.5);
+  overflow: visible;
+}
+
+.segmented.lg-segmented button {
+  position: relative;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(214, 224, 240, 0.72);
+  font-size: 0.82rem;
+  font-weight: 640;
+  transition: color 0.18s ease;
+  white-space: nowrap;
+  z-index: 1;
+}
+
+.segmented.lg-segmented button:hover {
+  color: var(--ink);
+}
+
+.segmented.lg-segmented button.active {
+  color: #ffffff;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Resting highlight pill that GlassLens morphs out of and back into */
+.lg-lens-highlight {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(110, 175, 255, 0.26));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 2px 10px -2px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+[data-glass-moving] .lg-lens-highlight {
+  opacity: 0;
+}
+
+.lg-segmented-text {
+  position: relative;
+  z-index: 20;
+  pointer-events: none;
+}
+
+/* ============================================================================
+   Spatial Frosted Panels, Hero Cards, Banners & Tables
+   ============================================================================ */
+.panel,
+.macro-banner,
+.ashare-banner,
+.hk-banner,
+.us-banner,
+.hotlist-section,
+.data-table,
+.tab-view-intro,
+.intel-tab-bar,
+.dt-stat,
+.dt-card,
+.theme-card,
+.metric-card,
+.rot-review,
+.relay-trend,
+.relay-history,
+.strategy-placeholder,
+.moneyflow-view .dt-filter {
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface-glass);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  box-shadow:
+    var(--specular-top),
+    var(--shadow);
+  transition:
+    border-color 0.24s var(--spring-ease),
+    box-shadow 0.28s var(--spring-ease),
+    transform 0.24s var(--spring-ease);
+}
+
+/* Market Hero Intro — Elevated Spatial Spotlight */
+.market-intro {
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background:
+    radial-gradient(560px 260px at 0% 0%, rgba(64, 156, 255, 0.2), transparent 72%),
+    radial-gradient(460px 240px at 100% 100%, rgba(54, 221, 240, 0.14), transparent 72%),
+    var(--surface-glass-elevated);
+  backdrop-filter: var(--blur-heavy);
+  -webkit-backdrop-filter: var(--blur-heavy);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    var(--shadow);
+}
+
+.market-intro-copy h2 {
+  font-size: 1.5rem;
+  font-weight: 740;
+  letter-spacing: -0.026em;
+}
+
+.market-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(132, 226, 245, 0.92);
+  font-size: 0.7rem;
+  font-weight: 780;
+  letter-spacing: 0.14em;
+}
+
+.market-orientation-card {
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface-glass);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  box-shadow:
+    var(--specular-top),
+    0 8px 24px -10px rgba(0, 0, 0, 0.45);
+}
+
+.market-orientation-card--accent {
+  border-color: rgba(64, 156, 255, 0.28);
+  background:
+    radial-gradient(320px 180px at 0% 0%, rgba(64, 156, 255, 0.18), transparent 75%),
+    var(--surface-glass-elevated);
+}
+
+.market-orientation-icon {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Interactive Cards — Subtle Tactile Lift & Specular Rim Catch */
+.metric-card:hover,
+.theme-card:hover,
+.dt-stat:hover,
+.dt-card:hover {
+  border-color: var(--line-strong);
+  box-shadow:
+    var(--specular-hover),
+    0 14px 38px -10px rgba(0, 0, 0, 0.62);
+}
+
+.theme-card.active {
+  border-color: rgba(105, 178, 255, 0.48);
+  background:
+    radial-gradient(280px 140px at 0% 0%, rgba(64, 156, 255, 0.22), transparent 78%),
+    var(--surface-glass-elevated);
+  box-shadow: var(--glow-blue);
+}
+
+/* Banner inner tiles */
+.macro-item,
+.ashare-index,
+.ashare-score,
+.quant-metric,
+.review-meta-strip span,
+.tab-view-stats span {
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.18s var(--spring-ease);
+}
+
+.macro-item:hover,
+.ashare-index:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.hotlist-header,
+.hotlist-panel-title,
+.table-head {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.hotlist-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+/* ============================================================================
+   Buttons, Chips, Segmented Pills & Inputs — Tactile Apple Liquid Glass Craft
+   ============================================================================ */
+.seg-group {
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 21, 35, 0.56);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.seg-btn {
+  border-radius: 999px;
+  font-weight: 640;
+  transition:
+    background 0.2s var(--spring-ease),
+    color 0.18s ease,
+    box-shadow 0.22s var(--spring-ease);
+}
+
+.seg-btn.active {
+  color: #ffffff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(110, 175, 255, 0.26));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 2px 10px -2px rgba(0, 0, 0, 0.35);
+}
+
+.filter-chip {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  transition:
+    background 0.2s var(--spring-ease),
+    border-color 0.2s ease,
+    transform 0.14s var(--spring-ease);
+}
+
+.filter-chip:hover {
+  background: rgba(255, 255, 255, 0.095);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.filter-chip.active {
+  color: #ffffff;
+  border-color: rgba(110, 180, 255, 0.45);
+  background: linear-gradient(180deg, rgba(84, 166, 255, 0.34), rgba(45, 128, 245, 0.26));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 4px 14px -4px rgba(59, 142, 255, 0.4);
+}
+
+.primary-button,
+.sc-scan-btn,
+.macro-refresh-btn,
+.icon-button,
+.date-picker-btn,
+.date-picker-refresh {
+  border-radius: 999px;
+  transition:
+    background 0.2s var(--spring-ease),
+    border-color 0.2s ease,
+    box-shadow 0.22s var(--spring-ease),
+    transform 0.15s var(--spring-ease);
+}
+
+.primary-button {
+  background: var(--gradient-blue);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 8px 24px -6px rgba(59, 142, 255, 0.55);
+}
+
+.primary-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-0.5px);
+}
+
+.primary-button:active:not(:disabled),
+.icon-button:active:not(:disabled),
+.date-picker-btn:active,
+.date-picker-refresh:active,
+.macro-refresh-btn:active,
+.sc-scan-btn:active {
+  transform: scale(0.96);
+}
+
+.date-picker-btn,
+.date-picker-refresh,
+.icon-button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
+  backdrop-filter: blur(16px) saturate(170%);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.date-picker-btn {
+  height: 40px;
+}
+
+.date-picker-refresh {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+
+.dt-filter .seg-group {
+  align-self: flex-start;
+  width: auto;
+}
+
+.metric-card {
+  overflow: hidden;
+  min-width: 0;
+}
+
+.metric-card > div {
+  min-width: 0;
+}
+
+.date-picker-btn:hover,
+.date-picker-refresh:hover,
+.icon-button:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.11);
+}
+
+/* Search & Textarea glass recessed fields */
+.search-box,
+.review-form-grid textarea,
+.hr-field input,
+.ai-chat-input input {
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(9, 14, 25, 0.62);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    background 0.2s ease;
+}
+
+.search-box:focus-within,
+.review-form-grid textarea:focus,
+.hr-field input:focus,
+.ai-chat-input input:focus {
+  border-color: rgba(95, 174, 255, 0.58);
+  background: rgba(12, 18, 32, 0.78);
+  box-shadow:
+    0 0 0 3px rgba(64, 156, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* ============================================================================
+   Floating Overlays — Popovers, Drawers & Modals (Ultra-Frosted Apple Glass)
+   ============================================================================ */
+.date-picker-popup,
+.ladder-drawer,
+.hr-editor {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(
+    165deg,
+    rgba(28, 38, 62, 0.84) 0%,
+    rgba(14, 20, 35, 0.9) 55%,
+    rgba(10, 15, 27, 0.94) 100%
+  );
+  backdrop-filter: var(--blur-heavy);
+  -webkit-backdrop-filter: var(--blur-heavy);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    var(--shadow-lg);
+}
+
+.date-picker-popup {
+  border-radius: 18px;
+}
+
+.date-picker-day {
+  border-radius: 10px;
+}
+
+.date-picker-day.selected {
+  background: var(--gradient-blue);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 4px 12px -2px rgba(64, 156, 255, 0.55);
+}
+
+.ladder-drawer-backdrop,
+.hr-editor-overlay {
+  background: rgba(4, 7, 14, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* ============================================================================
+   Agent Chat & Holdings — Spatial Apple Messages / VisionOS Polish
+   ============================================================================ */
+.agent-view-header {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(14, 20, 34, 0.72));
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border-bottom: 1px solid var(--line);
+}
+
+.agent-view .agent-tabs {
+  background: rgba(12, 18, 30, 0.58);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--line);
+}
+
+.agent-view-chat .ai-chat-panel {
+  background: transparent;
+}
+
+.ai-chat-header {
+  background: rgba(14, 20, 34, 0.48);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+}
+
+.ai-msg-content {
+  border-radius: 18px;
+}
+
+.ai-msg-user .ai-msg-content {
+  background: var(--gradient-blue);
+  border-bottom-right-radius: 6px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 8px 24px -8px rgba(59, 142, 255, 0.5);
+}
+
+.ai-msg-assistant .ai-msg-content {
+  background: var(--surface-glass);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-bottom-left-radius: 6px;
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: var(--specular-top);
+}
+
+.ai-chat-input {
+  background: linear-gradient(180deg, rgba(14, 20, 34, 0.62), rgba(10, 15, 26, 0.84));
+  backdrop-filter: var(--blur-heavy);
+  -webkit-backdrop-filter: var(--blur-heavy);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ai-chat-input input {
+  border-radius: 999px;
+  padding: 0 16px;
+}
+
+.ai-chat-input button {
+  border-radius: 999px;
+  background: var(--gradient-blue);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 6px 18px -6px rgba(64, 156, 255, 0.55);
+}
+
+.ai-quick-prompt {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.ai-quick-prompt:hover {
+  border-color: rgba(110, 180, 255, 0.45);
+  background: rgba(64, 156, 255, 0.18);
+  color: #ffffff;
+}
+
+/* ============================================================================
+   Liquid Glass Component Overrides & Integration Helpers
+   ============================================================================ */
+.lg-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lg-glass-btn-tint {
+  background-color: #2563eb;
+  color: #ffffff;
+}
+
+/* MoneyFlow & Agent WebGL2 GlassLens host helpers */
+.lg-seg-group {
+  position: relative;
+  overflow: visible;
+}
+
+.lg-seg-btn {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+.lg-seg-btn.active {
+  background: transparent;
+  box-shadow: none;
+}
+
+.agent-view .agent-tabs[data-glass-host] {
+  position: relative;
+  overflow: visible;
+  gap: 6px;
+}
+
+.lg-agent-tab {
+  position: relative;
+  z-index: 1;
+  border-radius: 999px !important;
+  background: transparent !important;
+  border-bottom: 0 !important;
+}
+
+.lg-agent-tab .lg-lens-highlight {
+  border-radius: 999px;
+}
+
+.lg-tab-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* Ensure Liquid Glass CSS-fallback border stays crisp despite legacy `button { border: 0 }` */
+[data-glass-host] {
+  color: var(--ink);
+}
+
+/* ============================================================================
+   Accessibility — Reduced Motion & Reduced Transparency Fallbacks
+   ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .panel,
+  .sidebar,
+  .macro-banner,
+  .ashare-banner,
+  .hk-banner,
+  .us-banner,
+  .hotlist-section,
+  .data-table,
+  .market-intro,
+  .date-picker-popup,
+  .ladder-drawer,
+  .hr-editor,
+  .mobile-header,
+  .mobile-tabbar,
+  .mobile-sheet {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #101726 !important;
+  }
+}

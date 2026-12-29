@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChatCircleDots, Wallet } from 'phosphor-react'
 import { ChatPanel } from '../agent/components/ChatPanel'
 import { HoldingsReviewPanel } from '../agent/components/HoldingsReviewPanel'
+import { GlassLens } from '../components/liquid-glass'
 import type { Translation } from '../types'
 
 interface AgentViewProps {
@@ -29,26 +30,33 @@ export default function AgentView({ t, language }: AgentViewProps) {
         </div>
       </div>
 
-      <div className="agent-tabs" role="tablist">
+      <div className="agent-tabs" role="tablist" data-glass-host="">
+        <GlassLens value={tab} />
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'chat'}
-          className={`agent-tab ${tab === 'chat' ? 'agent-tab-active' : ''}`}
+          className={`agent-tab lg-agent-tab ${tab === 'chat' ? 'agent-tab-active' : ''}`}
           onClick={() => setTab('chat')}
         >
-          <ChatCircleDots size={16} />
-          {t.holdings.tabChat}
+          {tab === 'chat' && <span data-glass-highlight="" className="lg-lens-highlight" />}
+          <span className="lg-segmented-text lg-tab-inner">
+            <ChatCircleDots size={16} />
+            {t.holdings.tabChat}
+          </span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'holdings'}
-          className={`agent-tab ${tab === 'holdings' ? 'agent-tab-active' : ''}`}
+          className={`agent-tab lg-agent-tab ${tab === 'holdings' ? 'agent-tab-active' : ''}`}
           onClick={() => setTab('holdings')}
         >
-          <Wallet size={16} />
-          {t.holdings.tabHoldings}
+          {tab === 'holdings' && <span data-glass-highlight="" className="lg-lens-highlight" />}
+          <span className="lg-segmented-text lg-tab-inner">
+            <Wallet size={16} />
+            {t.holdings.tabHoldings}
+          </span>
         </button>
       </div>
 

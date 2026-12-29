@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react'
 import { NavLink } from 'react-router-dom'
 import { ChartLineUp, Globe, List, SquaresFour, X } from 'phosphor-react'
+import { GlassLayer } from './liquid-glass'
 import type { Translation } from '../types'
 
 export interface MobileNavItem {
@@ -94,37 +95,42 @@ export function MobileTabBar({
   )
 
   return (
-    <nav
-      className="mobile-tabbar"
-      aria-label={language === 'zh' ? '底部主导航' : 'Bottom navigation'}
-    >
-      {primaryItems.map((item) => {
-        const Icon = item.icon
-        return (
-          <NavLink
-            key={item.id}
-            to={item.path}
-            className={({ isActive }) => `mobile-tab-item ${isActive && !navOpen ? 'active' : ''}`}
+    <div className="mobile-tabbar-dock">
+      <div className="mobile-tabbar-glass relative isolate rounded-[28px]" data-glass-host="">
+        <GlassLayer surface="hybrid" pull={false} interactive={false} />
+        <nav
+          className="mobile-tabbar"
+          aria-label={language === 'zh' ? '底部主导航' : 'Bottom navigation'}
+        >
+          {primaryItems.map((item) => {
+            const Icon = item.icon
+            return (
+              <NavLink
+                key={item.id}
+                to={item.path}
+                className={({ isActive }) => `mobile-tab-item ${isActive && !navOpen ? 'active' : ''}`}
+              >
+                <Icon size={20} aria-hidden={true} />
+                <span>{t.nav[item.id]}</span>
+              </NavLink>
+            )
+          })}
+          <button
+            type="button"
+            className={`mobile-tab-item ${navOpen || isSecondaryActive ? 'active' : ''}`}
+            onClick={onToggleNav}
+            aria-expanded={navOpen}
+            aria-controls="mobile-nav-sheet"
           >
-            <Icon size={20} aria-hidden={true} />
-            <span>{t.nav[item.id]}</span>
-          </NavLink>
-        )
-      })}
-      <button
-        type="button"
-        className={`mobile-tab-item ${navOpen || isSecondaryActive ? 'active' : ''}`}
-        onClick={onToggleNav}
-        aria-expanded={navOpen}
-        aria-controls="mobile-nav-sheet"
-      >
-        <span className="mobile-tab-icon-wrap">
-          <SquaresFour size={20} aria-hidden={true} />
-          {isSecondaryActive && !navOpen && <i className="mobile-tab-dot" aria-hidden={true} />}
-        </span>
-        <span>{language === 'zh' ? '更多' : 'More'}</span>
-      </button>
-    </nav>
+            <span className="mobile-tab-icon-wrap">
+              <SquaresFour size={20} aria-hidden={true} />
+              {isSecondaryActive && !navOpen && <i className="mobile-tab-dot" aria-hidden={true} />}
+            </span>
+            <span>{language === 'zh' ? '更多' : 'More'}</span>
+          </button>
+        </nav>
+      </div>
+    </div>
   )
 }
 
