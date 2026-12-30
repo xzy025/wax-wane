@@ -62,3 +62,17 @@ Windows 任务计划程序可分别创建两个任务。在“程序或脚本”
 - 每只股票仅取目标整点起 0 至 10 秒内的首个有效时序点。输出的 `time` 是行情时间，`capturedAt` 是收到响应的时间。原始接口通常只返回时分秒，日期依据请求参数，有日期证据冲突时舍弃该票，无法单凭样本证明上游没有错日。
 - `volume` 和 `leaveQty` 保留供应商原始数值及符号，未核定单位和方向，不换算买卖金额。文件记录 `mode` 为 `live` 或 `replay`，不推送消息，也不生成 09:25 终值。
 - 退出码 0 表示全部请求代码有样本，3 表示已发布部分样本，1 表示未发布，2 表示命令行参数有误。样本覆盖率只针对请求的股票。未开启自动重试，避免连续消耗积分。
+
+## WorkBuddy 实时三阶段样本核验
+
+在仓库根目录执行以下只读命令。参数是以交易日期命名的测试目录，包含 0915-raw.json、0920-raw.json 和 0925-raw.json。默认核对三只沪深样本，可以用 --codes 后接六位代码列表替换。
+
+```powershell
+python -B server/scripts/audit_workbuddy_quotes.py D:\AI\market-data\workbuddy-check\2026-12-30
+python -B server/scripts/test_audit_workbuddy_quotes.py
+```
+
+- 每份文件使用 stage、scheduledAt、fetchedBy 和 quotes 数组，逐只保存 code、setcode、requestTime、responseTime、quote。以 HQInfo.HQDate 和 HQTime 为行情时间。计划时间和文件写入时间不能代替行情时间。
+- 09:15 和 09:20 的前 10 秒标为 target_window，无法据此证明是第一笔。其后同阶段标为 late_snapshot。仅记录实际存在的二档键。双边报价和数量不一致、跨阶段、代码或交易日不符均拦截。
+- 09:25 后核对 Open、Volume、Amount 和 OpenAmo，不解析虚拟盘口。delta 为接口金额减价量复算值。float32_candidate 仅表示按单精度逐次相乘能在接口显示精度内复现，不能视为精确闭合。
+- 退出码 0 表示样本检查未发现上述异常，1 表示缺文件、迟到、疑似精度差异或字段不足，2 表示结构、时间、证券或金额冲突。该命令不发布榜单、不发送微信，不适用于验证真实隔夜委托笔数。
