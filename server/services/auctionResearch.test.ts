@@ -8,7 +8,7 @@ import { runAuctionResearchTick } from './auctionResearchPush'
 import { readCapture } from './relayCapture'
 vi.mock('./relayCapture', () => ({ readCapture: vi.fn(async () => []) }))
 const date = '2026-12-28'
-const now = Date.parse(date + 'T09:26:00+08:00')
+const now = Date.parse(date + 'T09:27:00+08:00')
 let root: string
 async function file(phase: string, value: unknown) {
   await writeFile(join(root, date, phase + '.json'), JSON.stringify(value))
@@ -182,7 +182,7 @@ test('discloses same-day replay and missing windows, expires pending status', as
   const data = await loadAuction()
   expect(data.preview).toContain('09:15 历史回放')
   expect(data.preview).toContain('09:20 未采集')
-  vi.setSystemTime(now + 240000)
+  vi.setSystemTime(now + 180000)
   expect((await loadAuction()).delivery).toBe('disabled')
 })
 test('does not send samples, incomplete or invalid files or historical reports', async () => {
@@ -198,8 +198,35 @@ test('does not send samples, incomplete or invalid files or historical reports',
   vi.setSystemTime(now + 86400000)
   await runAuctionResearchTick(now + 86400000, sender)
   vi.setSystemTime(now)
-  await runAuctionResearchTick(now + 240000, sender)
+  await runAuctionResearchTick(now + 180000, sender)
   expect(sender.send).not.toHaveBeenCalled()
+})
+test('holds a ready ranking until 09:27 and merges the latest snapshot into one message', async () => {
+  const sender = { configured: true, send: vi.fn(async () => ({ ok: true })) }
+  await file('0925', final())
+  vi.setSystemTime(now - 1000)
+  await runAuctionResearchTick(now - 1000, sender)
+  expect(sender.send).not.toHaveBeenCalled()
+  await file('0920', {
+    version: 1, date, source: 'tdxaidata', phase: '0920', requested: 1, mode: 'replay',
+    capturedAt: date + 'T09:26:00+08:00',
+    rows: [{ code: '600000', time: '092002', price: 10, volume: 5, leaveQty: 3 }],
+  })
+  vi.setSystemTime(now)
+  await runAuctionResearchTick(now, sender)
+  expect(sender.send).toHaveBeenCalledTimes(1)
+  expect(sender.send).toHaveBeenCalledWith(expect.objectContaining({
+    body: expect.stringContaining('09:20 历史回放'),
+  }))
+})
+test('allows a late ranking until 09:29:59', async () => {
+  const sender = { configured: true, send: vi.fn(async () => ({ ok: true })) }
+  await runAuctionResearchTick(now, sender)
+  expect(sender.send).not.toHaveBeenCalled()
+  await file('0925', final())
+  vi.setSystemTime(now + 179000)
+  await runAuctionResearchTick(now + 179000, sender)
+  expect(sender.send).toHaveBeenCalledTimes(1)
 })
 test('sends the preview once under concurrent ticks and restart', async () => {
   await file('0925', final())

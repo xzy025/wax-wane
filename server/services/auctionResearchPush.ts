@@ -17,7 +17,7 @@ export async function runAuctionResearchTick(
   if (!root || process.env.AUCTION_RESEARCH_PUSH_ENABLED !== 'true' || !sender.configured) return
   const date = todayShanghai(now)
   const { seconds } = shanghaiClockAt(now)
-  if (seconds < 33915 || seconds >= 34200 || !isTradingDay(date)) return
+  if (seconds < 9 * 3600 + 27 * 60 || seconds >= 9 * 3600 + 30 * 60 || !isTradingDay(date)) return
   const report = await loadAuction(date)
   const final = report.stages.find((s) => s.phase === '0925')
   if (
