@@ -60,6 +60,7 @@ function hasObservedSource(data: HotListData): boolean {
 
 function responseStatus(data: HotListData): HotListResult['status'] {
   if (!hasObservedSource(data)) return 'unavailable'
+  if (data.sourceStatus && Object.values(data.sourceStatus).some(source => source.status === 'stale')) return 'stale'
   return data.sourceStatus && Object.values(data.sourceStatus).some((source) => source.status !== 'full')
     ? 'degraded'
     : 'full'
@@ -96,7 +97,14 @@ export function useHotList(date: string = getLastTradingDay()): HotListResult {
       setCurrentData(cached!)
       setLastUpdated(entry?.savedAt?.hotlist != null ? new Date(entry.savedAt.hotlist) : null)
       setError(null)
-      setStatus(isLatest ? 'stale' : responseStatus(cached!))
+      const savedAt = entry?.savedAt?.hotlist
+      if (isLatest && !entry?.revalidate?.hotlist && savedAt != null &&
+          savedAt <= Date.now() && Date.now() - savedAt < 60_000 && responseStatus(cached) === 'full') {
+        setStatus('full')
+        setLoading(false)
+        return
+      }
+      setStatus(isLatest ? 'stale' : responseStatus(cached))
     }
 
     // Historical dates are archive-only; never substitute a live/mock ranking.
@@ -126,7 +134,7 @@ export function useHotList(date: string = getLastTradingDay()): HotListResult {
 
         if (!hasObservedSource(result)) throw new Error('All hot-list sources unavailable')
         setCurrentData(result)
-        if (hasObservedSource(result)) {
+        if (responseStatus(result) !== 'stale') {
           saveDay(date, { hotlist: result })
           setLastUpdated(new Date())
         }
@@ -166,7 +174,7 @@ export function useHotList(date: string = getLastTradingDay()): HotListResult {
 
       if (!hasObservedSource(result)) throw new Error('All hot-list sources unavailable')
       setCurrentData(result)
-      if (hasObservedSource(result)) {
+      if (responseStatus(result) !== 'stale') {
         saveDay(date, { hotlist: result })
         setLastUpdated(new Date())
       }

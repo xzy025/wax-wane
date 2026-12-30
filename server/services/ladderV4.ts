@@ -614,7 +614,7 @@ export async function fetchLadderEventGate(args: {
   knownAt?: string
 }): Promise<LadderEventGate> {
   const [flashResult, announcementResult] = await Promise.allSettled([
-    fetchNewsFlash(),
+    fetchNewsFlash(args.knownAt ? Date.parse(args.knownAt) : Date.now()),
     fetchAnnouncements(args.asof),
   ])
   const knownAtMs = args.knownAt ? Date.parse(args.knownAt) : Date.now()

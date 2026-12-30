@@ -1357,6 +1357,7 @@ export default {
     promotionRate: 'Promotion Rate',
     prevHigh: 'Prior High',
     high52w: '52W High',
+    scanHighs: 'Scan highs',
     highsHint: 'Among today’s strong stocks, count near/above the reference high (click to expand)',
     atHigh: 'New high',
     gapToHigh: 'to',

@@ -13,6 +13,7 @@ interface MarketViewProps {
   selectedDate: string
   onSelectDate: (date: string) => void
   onRefresh: () => void
+  refreshDisabled?: boolean
   refreshKey: number
 }
 
@@ -23,6 +24,7 @@ export default function MarketView({
   onSelectDate,
   onRefresh,
   refreshKey,
+  refreshDisabled,
 }: MarketViewProps) {
   const zh = language === 'zh'
   const copy = zh
@@ -90,6 +92,7 @@ export default function MarketView({
             selectedDate={selectedDate}
             onSelect={onSelectDate}
             onRefresh={onRefresh}
+            refreshDisabled={refreshDisabled}
             t={t}
           />
         </div>

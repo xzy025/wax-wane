@@ -14,7 +14,6 @@ import {
   Crosshair,
   ArrowsClockwise,
   Robot,
-  Newspaper,
   Stack,
 } from 'phosphor-react'
 import { zh, en } from './i18n'
@@ -25,8 +24,7 @@ import { useGraphSync } from './hooks/useGraphSync'
 import SegmentedControl from './components/SegmentedControl'
 import { getLastTradingDay } from './components/MarketDatePicker'
 import ErrorBoundary from './components/ErrorBoundary'
-import { invalidateLiveBanners } from './utils/marketHistory'
-import { fetchWithTimeout } from './utils/fetchWithTimeout'
+import { useMarketRefresh } from './hooks/useMarketRefresh'
 import Dashboard from './views/Dashboard'
 import ImportView from './views/ImportView'
 import LedgerView from './views/LedgerView'
@@ -40,7 +38,6 @@ import { strategyView } from './strategy-ui'
 // 选股器 / 板块轮动视图属私有战法层，通过挂载点按需加载（未安装时回退占位）。
 const ScreenerView = strategyView('ScreenerView')
 const RotationView = strategyView('RotationView')
-import IntelView from './views/IntelView'
 import LadderView from './views/LadderView'
 import MarketView from './views/MarketView'
 import { Suspense } from 'react'
@@ -48,7 +45,6 @@ import type { Translation } from './types'
 
 const navItems = [
   { id: 'market', icon: TrendUp, path: '/market', section: 'research' },
-  { id: 'intel', icon: Newspaper, path: '/intel', section: 'research' },
   { id: 'themes', icon: SquaresFour, path: '/themes', section: 'research' },
   { id: 'moneyflow', icon: Trophy, path: '/moneyflow', section: 'research' },
   { id: 'rotation', icon: ArrowsClockwise, path: '/rotation', section: 'research' },
@@ -74,7 +70,7 @@ function AppLayout() {
   const [language, setLanguage] = useState('zh')
   const [range, setRange] = useState('month')
   const [selectedDate, setSelectedDate] = useState(getLastTradingDay())
-  const [refreshKey, setRefreshKey] = useState(0)
+  const { refreshKey, refresh, busy } = useMarketRefresh(selectedDate)
   const location = useLocation()
   const t = translations[language]
   const { tradeGroups, storageWarning } = useAppState()
@@ -179,19 +175,13 @@ function AppLayout() {
                 language={language as 'zh' | 'en'}
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
-                onRefresh={async () => {
-                  // History is read-only. A refresh only re-reads that archive.
-                  if (selectedDate === getLastTradingDay()) {
-                    await fetchWithTimeout('/api/refresh', 10_000, { method: 'POST' }).catch(() => {})
-                    invalidateLiveBanners(selectedDate)
-                  }
-                  setRefreshKey((k) => k + 1)
-                }}
+                onRefresh={refresh}
+                refreshDisabled={busy}
                 refreshKey={refreshKey}
               />
             }
           />
-          <Route path="/intel" element={<IntelView t={t} />} />
+          <Route path="/intel" element={<Navigate to="/market" replace />} />
           <Route path="/themes" element={<ThemesView t={t} language={language as 'zh' | 'en'} />} />
           <Route path="/moneyflow" element={<MoneyFlowView t={t} language={language as 'zh' | 'en'} />} />
           <Route path="/rotation" element={<Suspense fallback={null}><RotationView t={t} language={language as 'zh' | 'en'} /></Suspense>} />

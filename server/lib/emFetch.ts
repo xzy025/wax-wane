@@ -1,3 +1,4 @@
+import { createCollectionMeter } from './collectionMeter'
 // 东财请求统一入口。行情和报表共用起点间隔、并发上限和全域冷却。
 // 保留分类限速、调用方超时/降级语义。等待时间不消耗单次请求的 timeoutMs。
 // 默认值是本地保护策略，不是供应商承诺的额度。导出的 emFetch 把起点间隔和冷却
@@ -192,6 +193,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
   const transportStrikesAt: number[] = []
   const hosts: Record<string, EmHostStats> = {}
   const cache = createEmResponseCache(d.now)
+  const meter = createCollectionMeter(d.now)
 
   function hostOf(url: string): string {
     try {
@@ -355,6 +357,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     }
     const c = getConfig()
     const actualTimeoutMs = timeoutMs ?? c.defaultTimeoutMs
+    meter.requested(url)
     return cache.get(url, { ...rest, signal }, actualTimeoutMs, c.cacheTtlMs, (capture) =>
       fetchUncached(url, cls, rest, signal, actualTimeoutMs, capture),
     )
@@ -400,10 +403,16 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         signal?.throwIfAborted()
         state[cls].nextFreeAt = sentAt + (cls === 'quote' ? c.quoteGapMs : c.reportGapMs)
         nextGlobalAt = sentAt + c.globalGapMs
-        const res = await d.fetchImpl(url, {
-          ...rest,
-          signal: withTimeout(signal, timeoutMs),
-        })
+        const timedSignal = withTimeout(signal, timeoutMs)
+        const sent = meter.sent(url, attempt)
+        let res: Response
+        try {
+          res = await d.fetchImpl(url, { ...rest, signal: timedSignal })
+        } catch (err) {
+          sent.transportErrors++
+          throw err
+        }
+        if (res.status >= 400) sent.httpErrors++
         noteStatus(host, res.status)
         const retryAfter = res.headers?.get?.('retry-after')
         if (
@@ -456,6 +465,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
       cooldownEntries,
       hosts: Object.fromEntries(Object.entries(hosts).map(([name, row]) => [name, { ...row }])),
       cache: cache.debug(),
+      collection: meter.snapshot(),
       quote: { active: state.quote.active, queued: queue.filter((t) => t.cls === 'quote').length },
       report: {
         active: state.report.active,

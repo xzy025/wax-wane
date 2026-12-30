@@ -1,3 +1,4 @@
+import { runNewsFlashTick } from './newsFlash'
 import { runAuctionResearchTick } from './auctionResearchPush'
 import { defaultCheckpointHandlers } from './checkpointHandlers'
 import { runRelayCaptureTick } from './relayDaily'
@@ -28,6 +29,7 @@ export interface SchedulerCoordinatorJobs {
   settlement?: SchedulerJob
   relayCapture?: SchedulerJob
   auctionResearch?: SchedulerJob
+  newsFlash?: SchedulerJob
 }
 
 export interface SchedulerCoordinatorOptions {
@@ -106,6 +108,7 @@ function defaultJobs(handlers: CheckpointHandlers): SchedulerCoordinatorJobs {
     settlement: (nowMs) => runSettledArchiveSchedulerTick(nowMs),
     relayCapture: runRelayCaptureTick,
     auctionResearch: runAuctionResearchTick,
+    newsFlash: runNewsFlashTick,
   }
 }
 

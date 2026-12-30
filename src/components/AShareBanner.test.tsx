@@ -152,6 +152,15 @@ describe('AShareBanner', () => {
     expect(screen.getByText('ChiNext')).toBeInTheDocument()
   })
 
+  it('never displays missing breadth as zero, even in a legacy cache', () => {
+    hookResult = {
+      ...defaultResult, status: 'degraded',
+      data: { ...mockData, advance: 0, decline: 0, quality: { breadth: { status: 'unavailable' } } as AShareData['quality'] },
+    }
+    render(<AShareBanner t={t} />)
+    expect(screen.getByText(t.ashare.advance + '/' + t.ashare.decline).nextElementSibling).toHaveTextContent('—/—')
+  })
+
   it('renders index prices', () => {
     render(<AShareBanner t={t} />)
     expect(screen.getByText('3350.59')).toBeInTheDocument()

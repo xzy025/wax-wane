@@ -1,3 +1,4 @@
+import { withCollector } from './collectionMeter'
 import { Readable } from 'node:stream'
 import { Response as NodeFetchResponse } from 'node-fetch'
 import { describe, expect, it, vi } from 'vitest'
@@ -330,4 +331,16 @@ describe('emFetch anonymous public JSON reuse', () => {
     await Promise.all([disabled.emFetch(URL), disabled.emFetch(URL)])
     expect(stub).toHaveBeenCalledTimes(2)
   })
+})
+
+it('counts actual transports separately from callers and resets by Shanghai day', async () => {
+  const { emFetch, debugState, advance } = setup()
+  await withCollector('AShare', () => Promise.all([emFetch(URL), emFetch(URL)]))
+  await withCollector('HotList', () => emFetch(URL))
+  const totals = debugState().collection
+  expect(totals.modules.AShare).toMatchObject({ requested: 2, sent: 1 })
+  expect(totals.modules.HotList).toMatchObject({ requested: 1, sent: 0 })
+  expect(JSON.stringify(totals)).not.toContain('600000')
+  advance(86400000)
+  expect(debugState().collection.modules).toEqual({})
 })

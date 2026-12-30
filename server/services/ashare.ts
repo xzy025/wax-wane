@@ -13,6 +13,7 @@ import {
   fetchTencentQuotesBySymbols,
   type TencentSpotQuote,
 } from '../market-data/tencentQuote'
+import { activeTradingCalendar } from './tradingCalendar'
 import { todayShanghai } from '../lib/time'
 import { inSettlementWindow } from './settlementClock'
 import {
@@ -139,10 +140,16 @@ const ashareCache = createMarketCache<AShareData>({
   splitAtClose: true,
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchAShareDataFresh,
+  onStale: (value) => ({
+    ...value,
+    quality: Object.fromEntries(Object.entries(value.quality).map(([key, q]) => [
+      key, q.status === 'unavailable' ? q : { ...q, ...staleSourceQuality(key, q.source, q, '行情刷新失败') },
+    ])) as AShareData['quality'],
+  }),
 })
 
 export function clearAShareCache() {
-  ashareCache.clear()
+  ashareCache.expire()
 }
 
 // Highs analysis is expensive (per-stock kline scan) so it has its own cache and
@@ -257,20 +264,24 @@ async function fetchEastMoneyBreadth(): Promise<{ advance: number; decline: numb
   const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
   if (!res.ok) return null
   const json = (await res.json()) as { data?: { diff?: Array<{ f12?: string; f104?: number; f105?: number; f106?: number }> } }
-  const diff = json.data?.diff ?? []
-  if (diff.length === 0) return null
-  let advance = 0
-  let decline = 0
-  let flat = 0
-  let matched = 0
-  for (const item of diff) {
-    if (item.f12 !== '000001' && item.f12 !== '399001') continue
-    advance += toNum(item.f104)
-    decline += toNum(item.f105)
-    flat += toNum(item.f106)
-    matched += 1
+  return combineBreadth(json.data?.diff ?? [])
+}
+
+// Both exchanges must be present exactly once. A missing field is not a zero.
+export function combineBreadth(rows: Partial<EMIndexItem>[]) {
+  const totals = { advance: 0, decline: 0, flat: 0 }
+  for (const code of ['000001', '399001']) {
+    const market = rows.filter((item) => item.f12 === code)
+    if (market.length !== 1) return null
+    const { f104, f105, f106 } = market[0]
+    if (f104 == null || f105 == null || f106 == null) return null
+    if (![f104, f105, f106].every((v) => Number.isSafeInteger(v) && v >= 0)) return null
+    if (f104 + f105 + f106 === 0) return null
+    totals.advance += f104
+    totals.decline += f105
+    totals.flat += f106
   }
-  return matched > 0 ? { advance, decline, flat } : null
+  return totals
 }
 
 async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
@@ -389,13 +400,11 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
       const diff = (json?.data?.diff ?? []) as EMIndexItem[]
       if (diff.length > 0) {
         const indices: IndexQuote[] = []
-        let advance = 0
-        let decline = 0
-        let flat = 0
+        const breadth = combineBreadth(diff)
 
         for (const item of diff) {
           const code = toStr(item.f12)
-          if (['000001', '399001', '399006'].includes(code)) {
+          if (['000001', '399001', '399006'].includes(code) && toNum(item.f2) > 0) {
             const observed = typeof item.f124 === 'number' && Number.isSafeInteger(item.f124) &&
               item.f124 > 0 && item.f124 < 10_000_000_000
               ? new Date(item.f124 * 1000 + 8 * 3600_000).toISOString() : null
@@ -415,20 +424,15 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
               prevClose: toNum(item.f18),
             })
           }
-          if (code === '000001' || code === '399001') {
-            advance += toNum(item.f104)
-            decline += toNum(item.f105)
-            flat += toNum(item.f106)
-          }
         }
 
         if (indices.length > 0) {
           return {
             indices,
             receivedAt: new Date().toISOString(),
-            advance,
-            decline,
-            flat,
+            advance: breadth?.advance ?? null,
+            decline: breadth?.decline ?? null,
+            flat: breadth?.flat ?? null,
             source: 'eastmoney',
             breadthSource: 'eastmoney',
             warnings: ['source-fallback:tencent/sina->eastmoney'],
@@ -443,12 +447,19 @@ async function fetchIndicesAndBreadth(): Promise<IndicesAndBreadth> {
   throw new Error('A 股指数与市场宽度均不可用')
 }
 
-async function fetchLimitPool(type: 'up' | 'down'): Promise<{ count: number; stocks: LimitStock[] }> {
+export function checkedPoolTotal(total: unknown, rows: number): number {
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total !== rows) {
+    throw new Error('Missing or inconsistent East Money pool total')
+  }
+  return total
+}
+
+async function fetchLimitPool(type: 'up' | 'down', tradeDate = todayShanghai()): Promise<{ count: number; stocks: LimitStock[] }> {
   const endpoint = type === 'up' ? 'getTopicZTPool' : 'getTopicDTPool'
   // 这两个行情端点此前的 _ 参数只是客户端缓存破坏戳，不代表数据查询时点。
   // 移除该戳让同日同口径请求使用统一传输缓存；保留 date，不合并不同交易日。
   // 日期参数必须是上海口径:本地 getter 在非 UTC+8 进程(如沙箱 TZ=LA)会取错日。
-  const date = todayShanghai().replace(/-/g, '')
+  const date = tradeDate.replace(/-/g, '')
   const url = `https://push2ex.eastmoney.com/${endpoint}?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
   const res = await emFetch(url, { headers: EM_HEADERS })
   if (!res.ok) throw new Error(`East Money ${endpoint}: ${res.status}`)
@@ -457,7 +468,7 @@ async function fetchLimitPool(type: 'up' | 'down'): Promise<{ count: number; sto
   const payload = json?.data
   if (!payload || !Array.isArray(payload.pool)) throw new Error(`East Money ${endpoint}: payload missing pool`)
   const pool = payload.pool as EMLimitPoolItem[]
-  const count = typeof payload.tc === 'number' && Number.isFinite(payload.tc) ? payload.tc : pool.length
+  const count = checkedPoolTotal(payload.tc, pool.length)
   const stocks: LimitStock[] = pool.map((item) => ({
     code: toStr(item.c),
     name: toStr(item.n),
@@ -592,10 +603,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function fetchLimitPoolWithFallback(direction: 'up' | 'down'): Promise<SourcedLimitPool> {
+async function fetchLimitPoolWithFallback(direction: 'up' | 'down', tradeDate = todayShanghai()): Promise<SourcedLimitPool> {
   try {
     return {
-      data: await withDeadline(fetchLimitPool(direction), 4_000, `East Money limit-${direction}`),
+      data: await withDeadline(fetchLimitPool(direction, tradeDate), 4_000, `East Money limit-${direction}`),
       source: 'eastmoney',
       warnings: [],
     }
@@ -626,61 +637,43 @@ export async function fetchLimitUpStocksForDisplay(): Promise<LimitStock[] | nul
   }
 }
 
-// ── Date helper ─────────────────────────────────────────
-
-function getRecentTradingDay(offset = 0): string {
-  // 以上海今天为锚,用 UTC 算术回退,与进程时区解耦(同 lib/time.ts 的口径)。
-  const d = new Date(`${todayShanghai()}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() - offset)
-  // Skip weekends
-  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) {
-    d.setUTCDate(d.getUTCDate() - 1)
+// The board and promotion metric must observe the same current pool.
+export function recentPoolDates(asOf: string) {
+  const calendar = activeTradingCalendar()
+  const sessions: string[] = []
+  // Never carry an expired calendar's last two sessions forward as today's data.
+  for (let i = 0; i < 31 && sessions.length < 2; i++) {
+    const day = new Date(Date.parse(asOf) - i * 86400000).toISOString().slice(0, 10)
+    if (calendar.isKnownDate?.(day) === false) break
+    if (calendar.isTradingDay(day)) sessions.push(day)
   }
-  return d.toISOString().slice(0, 10).replace(/-/g, '')
+  return { current: sessions.at(0), previous: sessions.at(1) }
 }
 
-// ── Promotion rate (连板晋级率) ─────────────────────────
+type PromotionPool = { count: number; stocks: Pick<LimitStock, 'code' | 'consecutiveDays'>[] }
 
-async function fetchPromotionRate(): Promise<{ rate: number; promoted: number; total: number }> {
-  // Fetch today's and yesterday's limit-up pools to calculate promotion rate
-  const todayStr = getRecentTradingDay(0)
-  const yesterdayStr = getRecentTradingDay(1)
-
-  const [todayPool, yesterdayPool] = await Promise.all([
-    fetchLimitPoolRaw(todayStr),
-    fetchLimitPoolRaw(yesterdayStr),
-  ])
-  const yesterdayTotal = yesterdayPool.length
-
-  if (yesterdayTotal === 0) return { rate: 0, promoted: 0, total: 0 }
-
-  // Promoted = stocks that were limit-up yesterday AND still limit-up today (lbc >= 2)
-  const promoted = todayPool.filter((s) => s.consecutiveDays >= 2).length
-  const rate = Math.round((promoted / yesterdayTotal) * 100)
-
-  return { rate, promoted, total: yesterdayTotal }
+export function calculatePromotion(current: PromotionPool, previous: PromotionPool) {
+  for (const pool of [current, previous]) {
+    const codes = new Set(pool.stocks.map(row => row.code))
+    if (pool.count !== pool.stocks.length || codes.size !== pool.count ||
+        pool.stocks.some(row => !/^\d{6}$/.test(row.code))) {
+      throw new Error('Incomplete or duplicate promotion pool')
+    }
+  }
+  if (current.stocks.some(row => !Number.isInteger(row.consecutiveDays) || row.consecutiveDays < 1)) {
+    throw new Error('Missing board height')
+  }
+  if (!previous.count) throw new Error('No promotion denominator')
+  const eligible = new Set(previous.stocks.map(row => row.code))
+  const promoted = current.stocks.filter(row => eligible.has(row.code) && row.consecutiveDays >= 2).length
+  return { rate: Math.round(promoted / previous.count * 100), promoted, total: previous.count }
 }
 
-async function fetchLimitPoolRaw(date: string): Promise<LimitStock[]> {
-  const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cb3fce871cbecd&dpt=wz.ztzt&date=${date}`
-  const res = await emFetch(url, { headers: EM_HEADERS })
-  if (!res.ok) throw new Error(`East Money promotion pool: ${res.status}`)
-  const json = (await res.json()) as any
-  if (!json?.data || !Array.isArray(json.data.pool)) throw new Error('East Money promotion pool: payload missing pool')
-  const pool = json.data.pool as EMLimitPoolItem[]
-  return pool.map((item) => ({
-    code: toStr(item.c),
-    name: toStr(item.n),
-    price: toNum(item.p),
-    changePct: toNum(item.zdp),
-    turnoverRate: toNum(item.hs),
-    amount: toNum(item.amount),
-    firstTime: toStr(item.fbt),
-    lastTime: toStr(item.lbt),
-    openCount: toNum(item.zbc),
-    consecutiveDays: toNum(item.lbc),
-    industry: toStr(item.hybk),
-  }))
+async function fetchPromotionRate(current: Promise<SourcedLimitPool>, priorDate?: string) {
+  if (!priorDate) throw new Error('No prior trading session')
+  const [today, previous] = await Promise.all([current, fetchLimitPool('up', priorDate)])
+  if (today.source !== 'eastmoney') throw new Error('Promotion requires same-source pools')
+  return calculatePromotion(today.data, previous)
 }
 
 // ── Highs analysis: prior swing high (前期高点) + 52-week high (52周高点) ──
@@ -1556,9 +1549,9 @@ const VOLUME_MARKETS_SINA = ['sh000001', 'sz399001'] as const
  * 沪深两市成交额只在东财日线里有成交额字段。腾讯/新浪普通 K 线没有这个数，
  * 所以这里仍用东财 push2his，不用 push2delay。
  */
-async function fetchEMKline(secid: string): Promise<Map<string, { volume: number; turnover: number }>> {
+async function fetchEMKline(secid: string, signal: AbortSignal): Promise<Map<string, { volume: number; turnover: number }>> {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=0&end=20500101&lmt=7`
-  const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
+  const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 3500, signal })
   if (!res.ok) throw new Error(`EM kline ${secid}: ${res.status}`)
   const json = (await res.json()) as any
   const klines = json?.data?.klines as string[] | undefined
@@ -1566,10 +1559,11 @@ async function fetchEMKline(secid: string): Promise<Map<string, { volume: number
   const map = new Map<string, { volume: number; turnover: number }>()
   for (const line of klines) {
     const parts = line.split(',')
-    map.set(parts[0] ?? '', {
-      volume: parseFloat(parts[5]) || 0,
-      turnover: parseFloat(parts[6]) || 0,
-    })
+    const volume = Number(parts[5])
+    const turnover = Number(parts[6])
+    if (parts[0] && volume > 0 && turnover > 0 && Number.isFinite(volume + turnover)) {
+      map.set(parts[0], { volume, turnover })
+    }
   }
   return map
 }
@@ -1707,10 +1701,14 @@ async function fetchSinaKline(symbol: string): Promise<Map<string, { volume: num
 }
 
 /** Merge per-market kline maps, summing volume+turnover per date (full date key). */
-function mergeKlineMaps(maps: Map<string, { volume: number; turnover: number }>[]): VolumeRecord[] {
+export function mergeKlineMaps(maps: Map<string, { volume: number; turnover: number }>[]): VolumeRecord[] {
   const dates = new Set<string>()
   for (const m of maps) for (const d of m.keys()) dates.add(d)
   return [...dates]
+    .filter((day) => maps.length === 2 && maps.every((market) => {
+      const row = market.get(day)
+      return row && row.volume > 0 && row.turnover > 0 && Number.isFinite(row.volume + row.turnover)
+    }))
     .sort()
     .map((fullDate) => {
       let volume = 0
@@ -1740,8 +1738,9 @@ async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
   // push2his can hang; give up this leg quickly so Sina still runs inside the
   // page's request budget. push2delay stays unused during the session.
   try {
+    const deadline = AbortSignal.timeout(3500)
     const maps = await withDeadline(
-      Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s))),
+      Promise.all(VOLUME_MARKETS_EM.map((s) => fetchEMKline(s, deadline))),
       3_500,
       'East Money volume',
     )
@@ -1794,12 +1793,14 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   // NOTE: highs analysis (per-stock kline scan) is intentionally NOT here — it is
   // slow and lives behind its own /api/highs endpoint so it can never delay or
   // time out the core market data below.
+  const sessions = recentPoolDates(todayShanghai())
+  const currentPool = fetchLimitPoolWithFallback('up', sessions.current)
   const [breadthResult, limitUpResult, limitDownResult, promoResult, volumeResult] = await Promise.allSettled([
     fetchIndicesAndBreadth(),
-    fetchLimitPoolWithFallback('up'),
-    fetchLimitPoolWithFallback('down'),
+    currentPool,
+    fetchLimitPoolWithFallback('down', sessions.current),
     // Yesterday's pool is a side stat. Do not let it hold the index quotes.
-    withDeadline(fetchPromotionRate(), 6_000, 'promotion'),
+    withDeadline(fetchPromotionRate(currentPool, sessions.previous), 6_000, 'promotion'),
     fetchVolumeHistory(),
   ])
 
@@ -1823,7 +1824,7 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   const promotionError = promoResult.status === 'rejected' ? errorMessage(promoResult.reason) : 'promotion data unavailable'
   const volumeError = volumeResult.status === 'rejected' ? errorMessage(volumeResult.reason) : 'volume history unavailable'
   const receivedAt = new Date().toISOString()
-  const asOf = todayShanghai()
+  const asOf = sessions.current ?? null
   const component = (
     name: keyof AShareData['quality'],
     source: string,
@@ -1861,7 +1862,7 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
         ? component('promotion', 'eastmoney', 'full')
         : unavailableComponent('promotion', 'eastmoney', promotionError, { asOf, receivedAt }),
     volume: keptVolume
-      ? staleSourceQuality('volume', previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volume, volumeError)
+      ? { ...previous?.quality.volume, ...staleSourceQuality('volume', previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volume, volumeError) }
       : volume
         ? component(
           'volume',

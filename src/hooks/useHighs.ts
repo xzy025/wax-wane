@@ -41,75 +41,39 @@ export function useHighs(date: string = getLastTradingDay()): HighsResult {
   const [data, setData] = useState<HighsData | null>(cachedData ?? null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const fetching = useRef(false)
+  const active = useRef<AbortController | null>(null)
 
+  // The per-stock scan is opt-in. Neither a remount nor index refresh starts it.
   useEffect(() => {
-    let cancelled = false
-
-    const entry = getDay(date)
-    const cached = entry?.highs as HighsData | undefined
-    if (cached) {
-      setData(cached)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    if (!isLatest) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    if (fetching.current) return
-    fetching.current = true
-    setLoading(true)
-    ;(async () => {
-      try {
-        const res = await fetchWithTimeout('/api/highs', HIGHS_TIMEOUT)
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const result: HighsData = await res.json()
-        if (cancelled) return
-        setData(result)
-        saveDay(date, { highs: result })
-        setError(null)
-      } catch {
-        if (cancelled) return
-        setData(null)
-        setError('Failed to fetch highs')
-      } finally {
-        if (!cancelled) {
-          setLoading(false)
-          fetching.current = false
-        }
-      }
-    })()
-
+    setData((getDay(date)?.highs as HighsData | undefined) ?? null)
+    setLoading(false)
+    setError(null)
     return () => {
-      cancelled = true
-      fetching.current = false
+      active.current?.abort()
+      active.current = null
     }
-  }, [date, isLatest])
+  }, [date])
 
   const refresh = useCallback(async () => {
-    if (!isLatest || fetching.current) return
-    fetching.current = true
+    if (!isLatest || date !== getLastTradingDay() || active.current) return
+    const controller = new AbortController()
+    active.current = controller
     setLoading(true)
     setError(null)
     try {
-      try { await fetch('/api/refresh?market=highs', { method: 'POST' }) } catch { /* ignore */ }
-      const res = await fetchWithTimeout('/api/highs', HIGHS_TIMEOUT)
+      const res = await fetchWithTimeout('/api/highs', HIGHS_TIMEOUT, { signal: controller.signal })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const result: HighsData = await res.json()
+      if (controller.signal.aborted || date !== getLastTradingDay()) return
       setData(result)
       saveDay(date, { highs: result })
-      setError(null)
     } catch {
-      setError('Failed to fetch highs')
+      if (!controller.signal.aborted) setError('Failed to fetch highs')
     } finally {
-      setLoading(false)
-      fetching.current = false
+      if (active.current === controller) {
+        active.current = null
+        setLoading(false)
+      }
     }
   }, [date, isLatest])
 
