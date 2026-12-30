@@ -84,15 +84,20 @@ function validCapture(value: RecordValue, date: string, kind: CaptureKind, now: 
     })
   }
 
-  const indices = object(value.ashare).indices
-  const codes = ['000001', '399001', '399006']
-  if (value.marketDataAsOf !== date || (capture.source !== 'tencent' && capture.source !== 'eastmoney') ||
-      !Array.isArray(indices) || indices.length !== codes.length ||
+  if (value.marketDataAsOf !== date ||
       ![value.overnight, value.calendar, value.asia, value.news, value.dragonTiger].every(Array.isArray)) return false
   if (nonempty(value.dragonTiger)) {
     const lhb = captureTime(value.dragonTigerObservedAt)
     if (!(lhb >= Date.parse(date + 'T15:00:00+08:00') && lhb <= generated)) return false
   }
+  return validReviewIndices(object(value.ashare).indices, capture.source, date, observed)
+}
+
+/** The collector and archive reader must agree on which index quotes can settle. */
+export function validReviewIndices(indices: unknown, source: unknown, date: string, observed: number): boolean {
+  const codes = ['000001', '399001', '399006']
+  if ((source !== 'tencent' && source !== 'eastmoney') ||
+      !Array.isArray(indices) || indices.length !== codes.length) return false
   return codes.every((code) => {
     const quote = object(indices.find((q) => object(q).code === code))
     const time = quote.quoteTime

@@ -1,3 +1,4 @@
+import { SETTLEMENT_ARCHIVE_DEADLINE_MINUTES } from '../../services/settlementArchiveRetry'
 import { shanghaiClockAt } from '../../services/tradingCalendar'
 import type { MarketCenterPhase } from './types'
 
@@ -6,6 +7,6 @@ export function marketCenterPhaseAt(nowMs = Date.now()): MarketCenterPhase {
   const { minutes } = shanghaiClockAt(nowMs)
   if (minutes < 9 * 60 + 30) return 'premarket'
   if (minutes < 15 * 60) return 'intraday'
-  if (minutes < 16 * 60) return 'settlement'
+  if (minutes < SETTLEMENT_ARCHIVE_DEADLINE_MINUTES) return 'settlement'
   return 'historical'
 }

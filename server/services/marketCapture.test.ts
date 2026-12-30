@@ -10,13 +10,16 @@ import { clearRotationTempoCache, fetchRotationTempo, readRotationTempoArchive }
 import { clearRotationCache, getBoardBars } from './rotation'
 import { latestMarketArchive, readMarketArchive, writeMarketArchive } from './marketArchiveStore'
 import { validSettlementArchive } from './settlementQuality'
+import { runSettledArchivePipeline, type SettlementArchiveDeps } from './settlementArchive'
+import { resetMarketCenterStore } from '../market-data/collection/store'
+import { resetMarketCenterHealthStore } from '../market-data/collection/healthStore'
 import { createComponentQuality } from '../market-data/dataQuality'
 import { emptyAShareWaiting } from '../market-data/collection/reader'
 import { publishAShareSnapshot } from '../market-data/collection/publisher'
 import { resetMarketCenterModeCache } from '../market-data/collection/mode'
 
 const mocks = vi.hoisted(() => ({
-  root: '', quotes: vi.fn(), bars: vi.fn(), sectors: vi.fn(), llm: vi.fn(), configured: vi.fn(() => false), lhb: vi.fn(),
+  root: '', collect: vi.fn(), quotes: vi.fn(), bars: vi.fn(), sectors: vi.fn(), llm: vi.fn(), configured: vi.fn(() => false), lhb: vi.fn(),
 }))
 // Actual service aggregation, cache boundaries, file readers and writers. Only
 // the external data/LLM edges and archive directory are replaced.
@@ -25,7 +28,9 @@ vi.mock('./marketArchiveStore', async (original) => ({
   get MARKET_ARCHIVE_ROOT() { return mocks.root },
 }))
 vi.mock('../lib/emFetch', () => ({ emFetch: async () => { throw new Error('network forbidden') } }))
-vi.mock('./ashare', () => ({ fetchAShareDataForCalculation: mocks.quotes, fetchIndexKline: mocks.bars }))
+vi.mock('./ashare', () => ({
+  fetchAShareDataForCalculation: mocks.quotes, fetchIndexKline: mocks.bars, collectAShareDataFresh: mocks.collect,
+}))
 vi.mock('./emQuotes', () => ({ fetchIndexQuotes: async () => [] }))
 vi.mock('./us', () => ({ fetchUSData: async () => null }))
 vi.mock('./hk', () => ({ fetchHKData: async () => null }))
@@ -63,12 +68,34 @@ function quotes(quoteTime: string | null = '15:00:00') {
   }
 }
 
+async function localAShare() {
+  const root = join(mocks.root, 'center')
+  vi.stubEnv('MARKET_CENTER_ROOT', root)
+  vi.stubEnv('MARKET_CENTER_MODE', 'local')
+  resetMarketCenterModeCache()
+  resetMarketCenterStore(root)
+  resetMarketCenterHealthStore(root)
+  return vi.importActual<typeof import('./ashare')>('./ashare')
+}
+
+function closeSnapshot() {
+  const close = emptyAShareWaiting()
+  close.indices = quotes().indices.map(q => ({
+    ...q, changeAmt: 0, volume: 1, turnover: 1, high: 100, low: 100, open: 100, prevClose: 100,
+  }))
+  close.quality.indices = createComponentQuality('indices', {
+    source: 'tencent', asOf: date, status: 'full', receivedAt: new Date().toISOString(),
+  })
+  return close
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(at('10:00:00'))
   setTradingCalendarForTests({ source: 'exchange-fixture', version: 'fixture-v1',
     isKnownDate: () => true, isTradingDay: (d) => dates.includes(d) })
   mocks.root = mkdtempSync(join(tmpdir(), 'market-capture-'))
+  mocks.collect.mockReset()
   mocks.llm.mockReset()
   mocks.configured.mockReset()
   mocks.lhb.mockReset().mockResolvedValue(null)
@@ -115,11 +142,71 @@ describe('Shanghai preview and formal settlement', () => {
     expect(closed[0].ashare?.indices[0].quoteTime).toBe('15:00:03')
   })
 
+  it.each([false, true])('collects one verified close before local ladder and review (first attempt fails: %s)', async (fails) => {
+    const ashare = await localAShare()
+    mocks.quotes.mockImplementation(ashare.fetchAShareDataForCalculation)
+    vi.setSystemTime(at('15:02:00'))
+    publishAShareSnapshot(closeSnapshot(), Date.now())
+    vi.setSystemTime(at('15:10:00'))
+    expect((await fetchDailyReview()).archiveStage).toBe('preview')
+    expect(existsSync(path('review'))).toBe(false)
+
+    let ladder = false
+    const review = vi.fn(async () => {
+      clearDailyReviewCache()
+      return fetchDailyReview()
+    })
+    const deps: SettlementArchiveDeps = {
+      hasScreenerArchive: () => true, hasStructureArchive: () => true, hasTempoArchive: () => true,
+      hasForwardArchive: () => true, hasLadderArchive: () => ladder,
+      hasReviewArchive: () => existsSync(path('review')),
+      fetchMarketStructure, fetchRotationTempo, fetchDailyReview: review,
+      fetchLimitLadderAnalysis: async () => {
+        const data = await ashare.fetchAShareDataForCalculation()
+        expect(data.quality.indices.receivedAt).toBe(new Date().toISOString())
+        ladder = true
+        return { asof: date } as never
+      },
+      fetchLimitLadderNextDay: async () => { throw new Error('unexpected next-day request') },
+      listLimitLadderArchiveDates: () => [], loadPromotionInputs: () => [],
+      buildPromotionReview: () => { throw new Error('unexpected promotion review') },
+      writePromotionReview: () => undefined,
+      syncDailyJournal: () => ({ written: false, action: 'skipped', reason: 'narrative-unavailable', path: '' }),
+    }
+    const run = (attemptCount: number) => runSettledArchivePipeline(date, deps, { nowMs: Date.now(), attemptCount })
+    if (fails) {
+      mocks.collect.mockRejectedValueOnce(new Error('provider offline'))
+      const failed = await run(1)
+      expect(failed).toMatchObject({ action: 'partial', nextRetryAt: at('15:12:00').toISOString() })
+      expect(ladder).toBe(false)
+      expect(review).not.toHaveBeenCalled()
+      expect(mocks.collect).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(at('15:12:00'))
+    }
+
+    const observedAt = new Date().toISOString()
+    const attempts = fails ? 2 : 1
+    mocks.collect.mockImplementationOnce(async () => closeSnapshot())
+    expect((await run(attempts)).action).toBe('completed')
+    expect(ladder).toBe(true)
+    expect(review).toHaveBeenCalledTimes(1)
+    expect(mocks.collect).toHaveBeenCalledTimes(attempts)
+    const archived = JSON.parse(readFileSync(path('review'), 'utf8'))
+    expect(archived).toMatchObject({ archiveStage: 'settled', capture: { observedAt } })
+    expect(validSettlementArchive(archived, date, 'review')).toBe(true)
+
+    // A new reader can repair a missing review from disk without another request.
+    rmSync(path('review'))
+    vi.setSystemTime(at('16:20:00'))
+    await localAShare()
+    expect((await run(attempts + 1)).action).toBe('completed')
+    expect(review).toHaveBeenCalledTimes(2)
+    expect(mocks.collect).toHaveBeenCalledTimes(attempts)
+    expect(JSON.parse(readFileSync(path('review'), 'utf8')).capture.observedAt).toBe(observedAt)
+  })
+
   it('omits morning fallback values from both the settled review on disk and its actual LLM input', async () => {
-    vi.stubEnv('MARKET_CENTER_ROOT', join(mocks.root, 'center'))
-    vi.stubEnv('MARKET_CENTER_MODE', 'local')
-    resetMarketCenterModeCache()
-    const ashare = await vi.importActual<typeof import('./ashare')>('./ashare')
+    const ashare = await localAShare()
     const quality = (component: string) => createComponentQuality(component, {
       source: 'tencent', asOf: date, status: 'full', receivedAt: new Date().toISOString(),
     })
@@ -136,11 +223,7 @@ describe('Shanghai preview and formal settlement', () => {
     publishAShareSnapshot(morning, Date.now())
 
     vi.setSystemTime(at('15:30:00'))
-    const close = emptyAShareWaiting()
-    close.indices = quotes().indices.map(q => ({
-      ...q, changeAmt: 0, volume: 1, turnover: 1, high: 100, low: 100, open: 100, prevClose: 100,
-    }))
-    close.quality.indices = quality('indices')
+    const close = closeSnapshot()
     close.limitDownCount = 0
     close.limitDownStocks = []
     close.quality.limitDown = quality('limitDown')
