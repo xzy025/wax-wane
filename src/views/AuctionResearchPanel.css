@@ -230,6 +230,12 @@
   .ar-actions {
     width: 100%;
   }
+  .ar-actions select:nth-of-type(1) {
+    flex: 0 0 96px;
+  }
+  .ar-actions select:nth-of-type(2) {
+    flex: 1 1 162px;
+  }
   .ar-stages {
     grid-template-columns: 1fr;
     gap: 0;

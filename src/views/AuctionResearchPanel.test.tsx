@@ -118,6 +118,23 @@ describe('auction research', () => {
     expect(fetch.mock.calls[2][0]).toBe('/api/relay/auction-research?date=2026-11-05')
   })
 
+  it('selects a separate validation report and resets the selected date', async () => {
+    const user = userEvent.setup()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(sample()))
+      .mockResolvedValueOnce(Response.json(sample('2026-11-05')))
+      .mockResolvedValueOnce(Response.json({ ...sample(), warnings: ['独立回放'] }))
+    vi.stubGlobal('fetch', fetch)
+    render(<AuctionResearchPanel />)
+    await screen.findByText('测试甲')
+    await user.selectOptions(screen.getByLabelText('竞价报告日期'), '2026-11-05')
+    await screen.findByText('本地预览 2026-11-05')
+    await user.selectOptions(screen.getByLabelText('竞价数据来源'), 'replay')
+    expect(await screen.findByText('独立回放')).toBeInTheDocument()
+    expect(fetch.mock.calls[2][0]).toBe('/api/relay/auction-research?source=replay')
+  })
+
   it('withholds ranking when final validation fails', async () => {
     const data = sample()
     data.stages[2].status = 'invalid'

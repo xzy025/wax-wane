@@ -54,7 +54,10 @@ function hundredths(value: unknown): number {
   return scaled
 }
 
-function parseRow(value: unknown, date: string, amountKey: string, handsKey: string) {
+export function parseAuctionRow(value: unknown, date: string) {
+  const suffix = '<br>' + date.replaceAll('-', '.') + '0#'
+  const amountKey = '开盘金额' + suffix,
+    handsKey = '竞价量' + suffix
   const row = record(value)
   const code = row.code
   const name = typeof row.name === 'string' ? row.name.normalize('NFKC').trim() : ''
@@ -108,7 +111,6 @@ export function parseFinal(input: unknown, date: string): Final {
   const pages = new Set<number>()
   const codes = new Set<string>()
   const rows: FinalRow[] = []
-  const suffix = '<br>' + date.replaceAll('-', '.') + '0#'
   let totalFen = 0
   for (const raw of doc.pages) {
     const page = record(raw)
@@ -119,7 +121,7 @@ export function parseFinal(input: unknown, date: string): Final {
     if (!Array.isArray(page.rows) || page.rows.length !== expected)
       throw Error('竞价页内记录数不符')
     for (const row of page.rows) {
-      const { result, amountFen } = parseRow(row, date, '开盘金额' + suffix, '竞价量' + suffix)
+      const { result, amountFen } = parseAuctionRow(row, date)
       if (codes.has(result.code)) throw Error('竞价名单含重复证券')
       codes.add(result.code)
       totalFen += amountFen

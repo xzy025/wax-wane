@@ -20,8 +20,10 @@ function stamp(phase: Phase) {
 }
 type Prior = Awaited<ReturnType<typeof readCapture>>[number]
 
-export function auctionRoot() {
-  const path = process.env.AUCTION_RESEARCH_ROOT?.trim()
+export function auctionRoot(replay = false) {
+  const path = (
+    replay ? process.env.AUCTION_REPLAY_ROOT : process.env.AUCTION_RESEARCH_ROOT
+  )?.trim()
   return path && isAbsolute(path) ? path : null
 }
 
@@ -197,8 +199,8 @@ function yuan(a: number) {
 export function deliveryFile(root: string, date: string) {
   return join(cacheDir(root), 'auction-delivery', date + '.json')
 }
-export async function loadAuction(date?: string): Promise<AuctionResearch> {
-  const root = auctionRoot()
+export async function loadAuction(date?: string, replay = false): Promise<AuctionResearch> {
+  const root = auctionRoot(replay)
   if (date !== undefined && !validAuctionDate(date)) throw Error('无效交易日')
   const dates: string[] = []
   if (root) {
@@ -226,10 +228,17 @@ export async function loadAuction(date?: string): Promise<AuctionResearch> {
     stages: [],
   }
   if (!root || !target || !dates.includes(target)) {
-    result.warnings.push(root ? '尚无竞价文件' : '未配置本机 AUCTION_RESEARCH_ROOT')
+    result.warnings.push(
+      root
+        ? '尚无竞价文件'
+        : replay
+          ? '未配置本机 AUCTION_REPLAY_ROOT'
+          : '未配置本机 AUCTION_RESEARCH_ROOT',
+    )
     return result
   }
-  if (target !== todayShanghai()) result.warnings.push('历史回放，仅供研究。')
+  if (replay) result.warnings.push('验证目录，只读回放，不参与推送。')
+  else if (target !== todayShanghai()) result.warnings.push('历史回放，仅供研究。')
   const prices: Partial<Record<Phase, Window>> = {}
   let final: Final | undefined
   for (const phase of phases) {
@@ -336,6 +345,7 @@ export async function loadAuction(date?: string): Promise<AuctionResearch> {
     pair.length ? '来源：通达信 MCP 及 TdxAiData · 仅供复盘' : '来源：通达信 MCP · 仅供复盘',
   ]
   result.preview = lines.join('\n')
+  if (replay) return result
   if (
     process.env.AUCTION_RESEARCH_PUSH_ENABLED === 'true' &&
     process.env.SERVERCHAN_SEND_KEY?.trim() &&

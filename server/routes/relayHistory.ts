@@ -54,11 +54,12 @@ router.get('/api/relay/auction-research', async (req, res) => {
   const date = req.query.date
   try {
     if (
-      Object.keys(req.query).some((k) => k !== 'date') ||
+      Object.keys(req.query).some((k) => k !== 'date' && k !== 'source') ||
+      (req.query.source !== undefined && req.query.source !== 'replay') ||
       (date !== undefined && (typeof date !== 'string' || !validAuctionDate(date)))
     )
       return res.status(400).json({ error: '请指定有效交易日' })
-    return res.json(await loadAuction(date))
+    return res.json(await loadAuction(date, req.query.source === 'replay'))
   } catch {
     return res.status(503).json({ error: '本地竞价档案读取失败' })
   }

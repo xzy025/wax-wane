@@ -54,6 +54,18 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
   await rm(cacheDir(root), { recursive: true, force: true })
 })
+test('validation directory stays independent and never shows pending or sent receipts', async () => {
+  await file('0925', final(2))
+  const replay = join(root, 'history')
+  await mkdir(join(replay, date), { recursive: true })
+  await writeFile(join(replay, date, '0925.json'), JSON.stringify(final()))
+  vi.stubEnv('AUCTION_REPLAY_ROOT', replay)
+  expect(await loadAuction(date, true)).toMatchObject({ total: 100, delivery: 'disabled' })
+  expect((await loadAuction(date)).total).toBe(2)
+  const sender = { configured: true, send: vi.fn() }
+  await runAuctionResearchTick(now, sender)
+  expect(sender.send).not.toHaveBeenCalled()
+})
 test('joins only corresponding windows and previous session, no fallback to pre-lock quote', async () => {
   await file('0925', final(1))
   const stage = {

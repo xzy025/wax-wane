@@ -190,9 +190,10 @@ function Report({ data }: { data: AuctionResearch }) {
   )
 }
 
-type Result = { date: string; data: AuctionResearch | null }
+type Result = { replay: boolean; date: string; data: AuctionResearch | null }
 
 export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: number }) {
+  const [replay, setReplay] = useState(false)
   const [date, setDate] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [result, setResult] = useState<Result>()
@@ -205,8 +206,11 @@ export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: 
       if (fetching) return
       fetching = true
       try {
+        const params = new URLSearchParams()
+        if (date) params.set('date', date)
+        if (replay) params.set('source', 'replay')
         const response = await fetch(
-          '/api/relay/auction-research' + (date ? '?date=' + encodeURIComponent(date) : ''),
+          '/api/relay/auction-research' + (params.size ? '?' + params.toString() : ''),
           {
             signal,
             cache: 'no-store',
@@ -225,10 +229,10 @@ export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: 
           throw Error()
         if (!signal.aborted) {
           setDates(data.dates)
-          setResult({ date, data })
+          setResult({ replay, date, data })
         }
       } catch {
-        if (!signal.aborted) setResult({ date, data: null })
+        if (!signal.aborted) setResult({ replay, date, data: null })
       } finally {
         fetching = false
       }
@@ -244,9 +248,9 @@ export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: 
       controller.abort()
       if (timer !== null) window.clearInterval(timer)
     }
-  }, [date, refresh, refreshKey])
+  }, [date, refresh, refreshKey, replay])
 
-  const data = result?.date === date ? result.data : undefined
+  const data = result?.date === date && result.replay === replay ? result.data : undefined
   return (
     <section className="auction-research" aria-label="集合竞价研究">
       <div className="ar-heading">
@@ -254,6 +258,19 @@ export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: 
           <CellSignalHigh size={18} /> 集合竞价 <small>只读研究</small>
         </h2>
         <div className="ar-actions">
+          <select
+            aria-label="竞价数据来源"
+            value={replay ? 'replay' : 'daily'}
+            onChange={(event) => {
+              setResult(undefined)
+              setDates([])
+              setDate('')
+              setReplay(event.target.value === 'replay')
+            }}
+          >
+            <option value="daily">日常采集</option>
+            <option value="replay">验证回放</option>
+          </select>
           <select aria-label="竞价报告日期" value={date} onChange={(e) => setDate(e.target.value)}>
             <option value="">最新{!date && data?.date ? ' · ' + data.date : ''}</option>
             {dates.map((day) => (

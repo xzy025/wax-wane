@@ -35,3 +35,16 @@
 在 D:\AI\codex\wax-wane-auction 运行下面的校验命令，报告条数、页数、前五名和失败原因。
 .\server\node_modules\.bin\tsx.cmd server/scripts/importAuctionPages.ts 2026-12-28 D:\AI\market-data\workbuddy-check\2026-12-28-market.json
 ```
+
+## 4. 多字段对账和验证回放
+
+将可选的 AUCTION_REPLAY_ROOT 设为仓库外的独立验证目录，例如 D:/AI/market-data/workbuddy-check/replay。使用 importAuctionPages.ts 的第三个参数指定这个目录，即可把验收过的分页发布到验证区。重启本地后端后，在「连板天梯 → 集合竞价」中切换「日常采集」和「验证回放」。回放不关联推送回执，也不参与发送任务。避免将两处配置指向同一个目录。
+
+多字段查询原始响应应保存为包含 meta 和 data 的独立 JSON，不能用模型补填。数据源额外请求可能消耗积分。对账命令在本地只读执行。
+
+```powershell
+$folder = 'D:\AI\market-data\workbuddy-check'
+.\server\node_modules\.bin\tsx.cmd server/scripts/checkAuctionFields.ts 2026-12-28 "$folder\2026-12-28-top100.json" "$folder\2026-12-28-multifield.json"
+```
+
+按六位证券代码关联，单独列出新增、缺失、名称或金额变化、缺少价量和格式或算术异常。只尝试读取与交易日完全一致的「开盘价」「竞价量」「开盘金额」日期列。此处开盘价字段名和单位仍需真实返回确认，未知字段只列出供检查。历史核验不得从 now_price、chg 或其他日期取值。consistent 表示名单、金额及已有价量没有发现冲突，是否全部价量闭合还需查看 verified。退出码 0 表示百条均闭合，1 表示数据存在差异，2 表示文件或结构错误，3 表示名单一致但部分价量缺失。此命令不修改文件、不调用网络、不推送。
