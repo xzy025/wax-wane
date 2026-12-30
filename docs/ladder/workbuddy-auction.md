@@ -48,3 +48,15 @@ $folder = 'D:\AI\market-data\workbuddy-check'
 ```
 
 按六位证券代码关联，单独列出新增、缺失、名称或金额变化、缺少价量和格式或算术异常。只尝试读取与交易日完全一致的「开盘价」「竞价量」「开盘金额」日期列。此处开盘价字段名和单位仍需真实返回确认，未知字段只列出供检查。历史核验不得从 now_price、chg 或其他日期取值。consistent 表示名单、金额及已有价量没有发现冲突，是否全部价量闭合还需查看 verified。退出码 0 表示百条均闭合，1 表示数据存在差异，2 表示文件或结构错误，3 表示名单一致但部分价量缺失。此命令不修改文件、不调用网络、不推送。
+
+## 逐股实采对照
+
+在已完成三阶段采集后执行以下命令。目录名为实际交易日，示例日期需要替换。脚本仅向独立验证目录发布 quotes-audit.json，不生成日常采集文件。
+
+```powershell
+python -B server/scripts/audit_workbuddy_quotes.py D:\AI\market-data\workbuddy-check\2026-12-30 --export-replay D:\AI\market-data\workbuddy-check\replay
+```
+
+导出模式返回 0 表示文件已原子发布，带标签的迟到快照和疑似浮点差异允许保留。缺阶段、金额冲突、未核实、代码不齐或已有文件时返回 2。禁止将验证目录设置为推送目录。
+
+在 server/.env 配置 AUCTION_REPLAY_ROOT 指向上例 replay 目录，AUCTION_CHECK_ROOT 指向其上一级 workbuddy-check，重启后端，选择「连板天梯 → 集合竞价 → 验证回放」。只把实采偏移用于展示，迟到快照不写入首笔排名。只读目录中的每个日期优先读取已校验的 0925.json。若缺失，可对照 AUCTION_CHECK_ROOT 下同日目录中的 0925-top100-raw.json。该文件须含 MCP 原始 meta、data；查询明确为同日金额降序，首个分页恰好 100 条，按日期列校验。文件时间仅作导入时序检查，不能证明行情时间。缺少榜单时只显示样本，榜单未覆盖的股票不计为差异。两接口同属通达信，交叉检查仅验证同源一致性。

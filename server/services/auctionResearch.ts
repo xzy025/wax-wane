@@ -8,6 +8,7 @@ import {
   nextConfirmedTradingDate,
   listTradingDates,
 } from './tradingCalendar'
+import { parseSnapshots, parseRawRanking } from './auctionSnapshots'
 import { parseFinal } from './auctionImport'
 import { readCapture } from './relayCapture'
 import { cacheDir } from './relayPools'
@@ -270,6 +271,101 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
       stage.status = 'invalid'
       stage.note = '文件、日期、时间、分页或数值未通过校验'
       result.warnings.push(stamp(phase) + ' 校验失败，已隔离。')
+    }
+  }
+  if (replay && result.stages[2].status === 'missing') {
+    const rawRoot = process.env.AUCTION_CHECK_ROOT?.trim()
+    if (rawRoot && isAbsolute(rawRoot)) {
+      try {
+        const folder = join(rawRoot, target)
+        if (!(await lstat(folder)).isDirectory()) throw Error()
+        const path = join(folder, '0925-top100-raw.json')
+        const file = await lstat(path)
+        final = parseRawRanking(await readJson(path), target, file.mtime.toISOString())
+        Object.assign(result.stages[2], {
+          status: 'imported',
+          count: 100,
+          requested: 100,
+          note: '原始榜单 · 文件时间不代表行情时间',
+        })
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+          result.stages[2].status = 'invalid'
+          result.stages[2].note = '原始百强榜未通过校验'
+          result.warnings.push('百强榜查询口径、时间、排序或价量异常，已隔离。')
+        }
+      }
+    }
+  }
+  if (replay) {
+    try {
+      const samples = parseSnapshots(
+        await readJson(join(root, target, 'quotes-audit.json')),
+        target,
+        final,
+      )
+      result.samples = samples
+      const early = samples.flatMap((s) => [s.early, s.locked])
+      const exact = samples.filter((s) => !s.final.delta).length
+      const hasRanking = final && final.scope !== 'sample'
+      const covered = samples.filter((s) => s.rank !== null)
+      const different = covered.filter((s) => s.rankAmount !== s.final.amount)
+      result.summary.push(
+        '三阶段样本 ' + samples.length + ' 家，终值价量精确闭合 ' + exact + ' 家。',
+      )
+      if (hasRanking)
+        result.summary.push(
+          '榜单覆盖 ' +
+            covered.length +
+            '/' +
+            samples.length +
+            ' 家，金额一致 ' +
+            (covered.length - different.length) +
+            ' 家。未覆盖不计为差异。',
+        )
+      if (different.length)
+        result.warnings.push('榜单与快照金额不同：' + different.map((s) => s.code).join('、'))
+      if (early.some((r) => r.offset > 10))
+        result.warnings.push('超过首 10 秒的快照只供回放，不作为首笔或锁单时点排名依据。')
+      if (early.some((r) => r.delta) || exact !== samples.length)
+        result.warnings.push('金额差可用单精度运算复现，仍待核实。')
+      for (const s of result.stages) {
+        if (s.status !== 'missing') continue
+        const readings = samples.map((x) =>
+          s.phase === '0915' ? x.early : s.phase === '0920' ? x.locked : x.final,
+        )
+        const seconds = readings.map((r) => r.offset)
+        s.status = 'replay'
+        s.count = s.requested = samples.length
+        s.note = '实采快照 · 偏移 +' + Math.min(...seconds) + ' 至 +' + Math.max(...seconds) + ' 秒'
+      }
+      if (!final) {
+        result.preview = [
+          target + ' · 三阶段快照回放（仅预览）',
+          ...result.summary,
+          ...samples
+            .slice(0, 5)
+            .map(
+              (s) =>
+                s.name +
+                ' ' +
+                s.early.price +
+                ' → ' +
+                s.locked.price +
+                ' → ' +
+                s.final.price +
+                ' 元，开盘金额 ' +
+                yuan(s.final.amount) +
+                (s.final.delta ? '（待核）' : ''),
+            ),
+          ...result.warnings,
+          '来源：通达信 tdx_quotes',
+        ].join('\n')
+        return result
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
+        result.warnings.push('三阶段快照校验失败，已隔离。')
     }
   }
   if (!final) {

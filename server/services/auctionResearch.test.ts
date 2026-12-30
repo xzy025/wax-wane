@@ -1,5 +1,5 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { utimes, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { cacheDir } from './relayPools'
@@ -65,6 +65,76 @@ test('validation directory stays independent and never shows pending or sent rec
   const sender = { configured: true, send: vi.fn() }
   await runAuctionResearchTick(now, sender)
   expect(sender.send).not.toHaveBeenCalled()
+})
+test('quotes and raw ranking are joined only in replay and corrupt ranks stay isolated', async () => {
+  const replay = join(root, 'history')
+  await mkdir(join(replay, date), { recursive: true })
+  vi.stubEnv('AUCTION_REPLAY_ROOT', replay)
+  vi.stubEnv('AUCTION_CHECK_ROOT', root)
+  const stages = Object.fromEntries(
+    [15, 20, 25].map((m) => {
+      const clock = date + 'T09:' + m + ':30+08:00'
+      return [
+        '09' + m,
+        [
+          {
+            code: '600000',
+            name: '示例0',
+            market: '09:' + m + ':15',
+            offsetSeconds: 15,
+            requestDelayMs: 15000,
+            requestTime: clock,
+            responseTime: clock,
+            amountCheck: 'exact',
+            openAmo: '1000',
+            amount: '1000',
+            volume: '1',
+            open: '10',
+            virtualPrice: '10',
+            matchedLots: '1',
+            secondLevel: { BuyV: '3' },
+          },
+        ],
+      ]
+    }),
+  )
+  await writeFile(
+    join(replay, date, 'quotes-audit.json'),
+    JSON.stringify({ version: 1, date, source: 'workbuddy-tdx-mcp/tdx_quotes', stages }),
+  )
+  const raw = {
+    meta: {
+      rang: 'AG',
+      query: '2026年12月28日集合竞价金额排行',
+      pageNo: 1,
+      code: 0,
+      total: 100,
+      currentPageCount: 100,
+    },
+    data: Array.from({ length: 100 }, (_, i) => ({
+      sec_code: String(600000 + i),
+      sec_name: '示例' + i,
+      '开盘金额<br>2026.12.280#': 1000 - i,
+    })),
+  }
+  const publish = async () => {
+    await file('0925-top100-raw', raw)
+    await utimes(join(root, date, '0925-top100-raw.json'), new Date(now), new Date(now))
+  }
+  await publish()
+  const result = await loadAuction(date, true)
+  expect(result.delivery).toBe('disabled')
+  expect(result.samples?.[0]).toMatchObject({ rank: 1, rankAmount: 1000 })
+  expect(result.rows[0].price0915).toBeNull()
+  expect(result.preview).toContain('金额一致 1 家')
+  expect((await loadAuction(date)).samples).toBeUndefined()
+  expect((await loadAuction(date)).total).toBe(0)
+  raw.data.reverse()
+  await publish()
+  const invalid = await loadAuction(date, true)
+  expect(invalid.rows).toHaveLength(0)
+  expect(invalid.samples?.[0].rank).toBeNull()
+  expect(invalid.stages[2].status).toBe('invalid')
 })
 test('joins only corresponding windows and previous session, no fallback to pre-lock quote', async () => {
   await file('0925', final(1))

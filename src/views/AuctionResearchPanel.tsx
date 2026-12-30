@@ -3,7 +3,7 @@ import { ArrowsClockwise, CellSignalHigh, DeviceMobile } from 'phosphor-react'
 import type { AuctionResearch, AuctionStage } from '../../shared/auctionResearch'
 import './AuctionResearchPanel.css'
 
-const stages = { '0915': '首笔虚拟价', '0920': '锁单阶段', '0925': '竞价终值' }
+const stages = { '0915': '可撤单阶段', '0920': '锁单阶段', '0925': '竞价终值' }
 const labels = {
   missing: '未采集',
   invalid: '校验失败',
@@ -46,7 +46,11 @@ function Timeline({ items }: { items: AuctionStage[] }) {
             <strong>
               {stage.phase.slice(0, 2)}:{stage.phase.slice(2)} {stages[stage.phase]}
             </strong>
-            <span>{labels[stage.status]}</span>
+            <span>
+              {stage.status === 'replay' && stage.capturedAt === null
+                ? '实采回放'
+                : labels[stage.status]}
+            </span>
           </div>
           {stage.requested > 0 && (
             <small>
@@ -126,6 +130,75 @@ function Ranking({ data }: { data: AuctionResearch }) {
   )
 }
 
+function SnapshotCards({ data }: { data: AuctionResearch }) {
+  const ranked = data.scope === 'top100' || data.scope === 'market'
+  return (
+    <div className="ar-observations">
+      <div className="ar-heading">
+        <h3>三阶段实采对照</h3>
+        <small>行情时间 · 虚拟价 → 开盘价</small>
+      </div>
+      <div className="ar-observation-grid">
+        {data.samples?.map((s) => (
+          <article key={s.code}>
+            <div className="ar-heading">
+              <strong>
+                {s.name} <small>{s.code}</small>
+              </strong>
+              <span>{s.rank ? '榜单第 ' + s.rank + ' 名' : ranked ? '未入榜' : '待对榜'}</span>
+            </div>
+            {[s.early, s.locked, s.final].map((r, index) => (
+              <div className="ar-point" key={r.time}>
+                <div>
+                  <time>{r.time}</time>
+                  <small>{index === 2 ? '开盘' : r.offset > 10 ? '窗口外' : '窗口内'}</small>
+                </div>
+                <div>
+                  <strong>{r.price.toFixed(2)}</strong>
+                  <small>{count.format(r.lots)} 手</small>
+                </div>
+                <div>
+                  <strong>{money(r.amount)}</strong>
+                  <small>
+                    {index === 2
+                      ? r.delta
+                        ? '差 ' + r.delta + ' 元'
+                        : '价量一致'
+                      : [
+                          r.buy !== null ? '买二 ' + count.format(r.buy) : '',
+                          r.sell !== null ? '卖二 ' + count.format(r.sell) : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' / ') || '二档缺失'}
+                  </small>
+                </div>
+              </div>
+            ))}
+            {s.rankAmount !== null && (
+              <p>
+                榜单金额 {count.format(s.rankAmount)} 元 ·{' '}
+                {s.rankAmount === s.final.amount
+                  ? '一致'
+                  : '差 ' + Number((s.final.amount - s.rankAmount).toFixed(2)) + ' 元'}
+              </p>
+            )}
+            <details>
+              <summary>查看请求延迟与复算差额</summary>
+              {[s.early, s.locked, s.final].map((r) => (
+                <p key={r.time}>
+                  {r.time} · 请求偏移 {(r.delay / 1000).toFixed(2)} 秒 · 差 {r.delta} 元
+                </p>
+              ))}
+            </details>
+          </article>
+        ))}
+      </div>
+      <p>
+        前两行显示虚拟撮合，末行显示开盘结果。差额为接口金额减价量复算值，缺少二档数据不按零处理。
+      </p>
+    </div>
+  )
+}
 function Report({ data }: { data: AuctionResearch }) {
   const valid =
     data.stages.some((stage) => stage.phase === '0925' && stage.status === 'imported') &&
@@ -142,6 +215,7 @@ function Report({ data }: { data: AuctionResearch }) {
           ))}
         </ul>
       )}
+      {data.samples?.length ? <SnapshotCards data={data} /> : null}
       {valid && data.scope ? (
         <>
           <dl className="ar-metrics">
@@ -169,7 +243,11 @@ function Report({ data }: { data: AuctionResearch }) {
           <Ranking data={data} />
         </>
       ) : (
-        <p className="ar-notice">暂无通过校验的竞价终值，暂不展示成交额排名。</p>
+        <p className="ar-notice">
+          {data.samples?.length
+            ? '仅有逐股快照，尚无独立成交额排名。'
+            : '暂无通过校验的竞价终值，暂不展示成交额排名。'}
+        </p>
       )}
       {data.summary.length > 0 && (
         <div className="ar-summary">

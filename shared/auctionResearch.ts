@@ -20,7 +20,29 @@ export interface AuctionStage {
   capturedAt: string | null
   note: string
 }
+export interface AuctionReading {
+  time: string
+  price: number
+  lots: number
+  amount: number
+  delta: number
+  offset: number
+  delay: number
+  buy: number | null
+  sell: number | null
+}
+export interface AuctionSample {
+  code: string
+  name: string
+  early: AuctionReading
+  locked: AuctionReading
+  final: AuctionReading
+  rank: number | null
+  rankAmount: number | null
+}
+
 export interface AuctionResearch {
+  samples?: AuctionSample[]
   dates: string[]
   date: string | null
   stages: AuctionStage[]

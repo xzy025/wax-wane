@@ -57,6 +57,9 @@
 .ar-actions option {
   background: var(--surface);
 }
+.ar-actions select:nth-of-type(2) {
+  min-width: 166px;
+}
 .ar-actions select {
   min-width: 0;
   flex: 1;
@@ -228,13 +231,17 @@
 }
 @container (max-width: 630px) {
   .ar-actions {
+    display:grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     width: 100%;
   }
   .ar-actions select:nth-of-type(1) {
-    flex: 0 0 96px;
+    grid-column: 1;
   }
   .ar-actions select:nth-of-type(2) {
-    flex: 1 1 162px;
+    min-width: 0;
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
   .ar-stages {
     grid-template-columns: 1fr;
@@ -269,4 +276,53 @@
   .ar-scroll :is(th, td) {
     padding: 7px 5px;
   }
+}
+.ar-observations {
+  margin: 16px 0;
+}
+.ar-observation-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 12px;
+  margin: 10px 0;
+}
+.ar-observation-grid article {
+  background: var(--surface-soft);
+  padding: 14px;
+  border-radius: 10px;
+}
+.ar-observation-grid .ar-heading span {
+  font-size: 12px;
+  color: var(--cyan);
+}
+.ar-point {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.3fr;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  margin-top: 6px;
+}
+.ar-point > div:not(:first-child) {
+  text-align: right;
+}
+.ar-point small {
+  display: block;
+  margin-top: 4px;
+}
+.ar-point strong {
+  font-size: 14px;
+}
+.ar-point:nth-of-type(4) strong {
+  color: var(--cyan);
+}
+.ar-observations p,
+.ar-observations details {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.ar-observations summary {
+  cursor: pointer;
+  margin-top: 6px;
 }
