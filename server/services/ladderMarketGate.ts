@@ -1,7 +1,7 @@
 import { fetchAShareData } from './ashare'
 import { fetchIndexQuotes, type IndexQuote, type IndexSpec } from './emQuotes'
 import { fetchMacroData, type MacroIndicator } from './macro'
-import { fetchNewsFlash, type NewsFlashItem } from './newsFlash'
+import { fetchNewsFlashWindow, type NewsFlashItem } from './newsFlash'
 import { fetchUSData } from './us'
 import { envelopeForAShare } from '../market-data/marketDataSource'
 import { evaluateMarketDataQuality } from '../market-data/qualityPolicy'
@@ -429,11 +429,15 @@ export async function fetchPremarketRiskSnapshot(args: {
   capturedAt?: string
   late?: boolean
 }): Promise<PremarketRiskSnapshot> {
+  const newsWindowStart = `${args.signalDate}T15:00:00+08:00`
+  const auctionStart = `${args.tradeDate}T09:15:00+08:00`
+  const newsWindowEnd = args.capturedAt && Date.parse(args.capturedAt) < Date.parse(auctionStart)
+    ? args.capturedAt : auctionStart
   const [us, asia, macro, news] = await Promise.allSettled([
     fetchUSData(),
     fetchIndexQuotes(ASIA_INDICES),
     fetchMacroData(),
-    fetchNewsFlash(),
+    fetchNewsFlashWindow(newsWindowStart, newsWindowEnd),
   ])
   const capturedAt = args.capturedAt ?? new Date().toISOString()
   const newsData = news.status === 'fulfilled' ? news.value : null
@@ -445,8 +449,8 @@ export async function fetchPremarketRiskSnapshot(args: {
     asia: asia.status === 'fulfilled' ? asia.value : [],
     macro: macro.status === 'fulfilled' ? macro.value : [],
     news: newsData?.items ?? [],
-    newsWindowStart: `${args.signalDate}T15:00:00+08:00`,
-    newsWindowEnd: `${args.tradeDate}T09:15:00+08:00`,
+    newsWindowStart,
+    newsWindowEnd,
     sourceStatus: newsData?.sources,
   })
 }

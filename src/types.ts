@@ -567,6 +567,7 @@ export interface Translation {
     promotionRate: string
     prevHigh: string
     high52w: string
+    scanHighs: string
     highsHint: string
     atHigh: string
     gapToHigh: string

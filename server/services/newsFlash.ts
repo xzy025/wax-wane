@@ -1,13 +1,9 @@
-// 消息面 · 7x24 实时快讯(消息面 tab 的快讯子面板)。
-//
-// 三源互备:东财 getFastNewsList(主源,stockList 即项目 secid 口径)+ 财联社 v1 roll
-// (A股定位、时效强,带股票名;本地签名零 key,见 buildClsUrl)+ 新浪 zhibo feed
-// (实时性最强)。三源 allSettled 各自归一化后合并去重(东财>财联社>新浪优先),
-// 部分失联降级为存活源;三源全挂 throw 交给 createCache serve-stale。
-// 三源在三个不同域名/风控面(东财 np-weblist / cls.cn / 新浪 zhibo),单点被封不断供。
-// 快讯 7x24 全天滚动,盘后不能像行情那样给 12h 长 TTL——盘中 30s / 盘后 5min。
-// 国内源直连,不走代理;东财/新浪零 header(2026-07-07 实测),财联社需 UA+Referer。
-import { createCache, sessionTtl } from '../lib/cache'
+// Only the scheduled collector performs network IO. Every API and strategy reads local batches.
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { todayShanghai } from '../lib/time'
+import { isTradingDay, shanghaiClockAt } from './tradingCalendar'
 import { emFetch } from '../lib/emFetch'
 import {
   buildClsUrl,
@@ -22,7 +18,8 @@ export type { NewsFlashItem, NewsFlashStock } from './newsFlashNormalize'
 
 const EM_URL =
   'https://np-weblist.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=50&req_trace=1'
-const SINA_URL = 'https://zhibo.sina.com.cn/api/zhibo/feed?page=1&page_size=50&zhibo_id=152&tag_id=0'
+const SINA_URL =
+  'https://zhibo.sina.com.cn/api/zhibo/feed?page=1&page_size=50&zhibo_id=152&tag_id=0'
 const CLS_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -31,9 +28,11 @@ const CLS_HEADERS = {
 const FETCH_TIMEOUT_MS = 10_000
 
 export interface NewsFlashData {
-  /** 本次聚合时间(ISO)。 */
+  /** 最近成功采集时间(ISO)，没有本地数据时为空字符串。 */
   asof: string
-  /** 时间倒序,≤80 条。 */
+  stale?: boolean
+  warnings?: string[]
+  /** 时间倒序，普通快讯 ≤80 条，隔夜窗口 ≤500 条。 */
   items: NewsFlashItem[]
   /** 本轮各源是否成功(单源失联的降级可见性)。 */
   sources: { eastmoney: boolean; sina: boolean; cls: boolean }
@@ -56,88 +55,182 @@ async function fetchJson(url: string, headers?: Record<string, string>): Promise
   return res.json()
 }
 
-async function computeNewsFlash(): Promise<NewsFlashData> {
+async function collectBatch(): Promise<NewsFlashData> {
   const [em, cls, sina] = await Promise.allSettled([
     fetchJson(EM_URL),
-    fetchJson(buildClsUrl(), CLS_HEADERS),
+    fetchJson(buildClsUrl(100), CLS_HEADERS),
     fetchJson(SINA_URL),
   ])
-  const emItems = em.status === 'fulfilled' ? normalizeEastmoney(em.value) : []
-  const clsItems = cls.status === 'fulfilled' ? normalizeCls(cls.value) : []
-  const sinaItems = sina.status === 'fulfilled' ? normalizeSina(sina.value) : []
+  const now = Date.now()
+  const validTime = (item: NewsFlashItem) => {
+    const time = Date.parse(item.time)
+    return time <= now && time >= now - 24 * 3600000
+  }
+  const emItems = em.status === 'fulfilled' ? normalizeEastmoney(em.value).filter(validTime) : []
+  const clsItems = cls.status === 'fulfilled' ? normalizeCls(cls.value).filter(validTime) : []
+  const sinaItems = sina.status === 'fulfilled' ? normalizeSina(sina.value).filter(validTime) : []
   // "请求 200 但结构变了解析出 0 条"同样按失联算,别让接口改版伪装成"今天没新闻"。
-  const sources = { eastmoney: emItems.length > 0, sina: sinaItems.length > 0, cls: clsItems.length > 0 }
+  const sources = {
+    eastmoney: emItems.length > 0,
+    sina: sinaItems.length > 0,
+    cls: clsItems.length > 0,
+  }
   if (!sources.eastmoney && !sources.sina && !sources.cls) {
     throw new Error('[NewsFlash] 东财+财联社+新浪三源全部失败,保留既有缓存')
   }
   return {
-    asof: new Date().toISOString(),
+    asof: new Date(now).toISOString(),
     // 东财第一(要闻标记+secid 口径),财联社第二(带股票名),新浪殿后
-    items: mergeFlashItems([emItems, clsItems, sinaItems]),
+    items: mergeFlashItems([emItems, clsItems, sinaItems], 200),
     sources,
   }
 }
 
-const flashCache = createCache<NewsFlashData>({
-  name: 'NewsFlash',
-  ttl: sessionTtl(30_000, 300_000),
-  fetcher: computeNewsFlash,
-})
+const slots = [480, 530, 550, 930] // Shanghai 08:00, 08:50, 09:10, 15:30
+const localRoot = () =>
+  process.env.NEWS_FLASH_ROOT?.trim() ||
+  fileURLToPath(new URL('../data/news-flash/', import.meta.url))
+const batchFile = /^flash-(\d{4}-\d{2}-\d{2})-(\d{4})\.(json|lock|tmp)$/
+const slotKey = (date: string, minute: number) => `flash-${date}-${String(minute).padStart(4, '0')}`
 
-export function fetchNewsFlash(): Promise<NewsFlashData> {
-  return flashCache.get()
+let lastClaimedPath: string | undefined
+
+// A process restart may still claim the current five-minute slot, never earlier slots.
+// The exclusive marker survives errors too: no 5-second retry storms on a source outage.
+export async function runNewsFlashTick(now: number): Promise<void> {
+  const minute = shanghaiClockAt(now).minutes
+  const slot = slots.find((value) => minute >= value && minute < value + 5)
+  const date = todayShanghai(now)
+  if (slot === undefined || !isTradingDay(date)) return
+  const root = localRoot()
+  const path = join(root, slotKey(date, slot))
+  if (path === lastClaimedPath) return
+  await mkdir(root, { recursive: true })
+  try {
+    await writeFile(path + '.lock', '', { flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    lastClaimedPath = path
+    return
+  }
+  lastClaimedPath = path
+  const batch = await collectBatch()
+  await writeFile(path + '.tmp', JSON.stringify(batch))
+  await rename(path + '.tmp', path + '.json')
+  const cutoff = todayShanghai(now - 14 * 86400000)
+  for (const name of await readdir(root)) {
+    const match = batchFile.exec(name)
+    if (match && match[1] < cutoff) await unlink(join(root, name)).catch(() => {})
+  }
 }
 
-/**
- * Fetch a bounded overnight window.  The ordinary fast-news cache intentionally
- * keeps only the latest page for the消息面 tab; the auction brief needs several
- * pages so a 15:00--09:15 item is not pushed out by late-night headlines.
- */
-export async function fetchNewsFlashWindow(windowStart: string, windowEnd: string, pages = 4): Promise<NewsFlashWindowData> {
-  const emRaw: unknown[] = []
-  const sinaRaw: unknown[] = []
-  const clsRaw: unknown[] = []
+const unavailable = { eastmoney: false, cls: false, sina: false }
+const providers = Object.keys(unavailable) as NewsFlashItem['source'][]
+
+// Batches are immutable. Only include batches actually observed before the cutoff,
+// so an afternoon update to a morning story cannot leak into the auction replay.
+async function readBatches(start: number, end: number, limit: number): Promise<NewsFlashData> {
+  const root = localRoot()
   const warnings: string[] = []
-  const jobs: Promise<void>[] = []
-  for (let page = 1; page <= Math.max(1, pages); page += 1) {
-    const emUrl = `${EM_URL}&pageIndex=${page}`
-    const sinaUrl = SINA_URL.replace('page=1', `page=${page}`)
-    jobs.push(fetchJson(emUrl).then((value) => { emRaw.push(value) }).catch(() => { warnings.push(`eastmoney page ${page} failed`) }))
-    jobs.push(fetchJson(sinaUrl).then((value) => { sinaRaw.push(value) }).catch(() => { warnings.push(`sina page ${page} failed`) }))
-  }
-  jobs.push(fetchJson(buildClsUrl(100), CLS_HEADERS).then((value) => { clsRaw.push(value) }).catch(() => { warnings.push('cls page failed') }))
-  await Promise.all(jobs)
-  const emItems = emRaw.flatMap(normalizeEastmoney)
-  const clsItems = clsRaw.flatMap(normalizeCls)
-  const sinaItems = sinaRaw.flatMap(normalizeSina)
-  const all = mergeFlashItems([emItems, clsItems, sinaItems], 500)
-  const start = Date.parse(windowStart)
-  const end = Date.parse(windowEnd)
-  const items = all.filter((item) => {
-    const time = Date.parse(item.time)
-    return Number.isFinite(time) && time >= start && time <= end
+  const first = todayShanghai(start)
+  const last = todayShanghai(end)
+  const names = await readdir(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') warnings.push('快讯归档目录不可读')
+    return [] as string[]
   })
-  const succeeded = [
-    ...(emItems.length ? ['eastmoney'] : []),
-    ...(clsItems.length ? ['cls'] : []),
-    ...(sinaItems.length ? ['sina'] : []),
-  ]
-  if (!succeeded.length) throw new Error('[NewsFlash] overnight sources all failed')
+  const batches: NewsFlashData[] = []
+  for (const name of names.sort().reverse()) {
+    const match = batchFile.exec(name)
+    if (!match || match[3] !== 'json' || match[1] < first || match[1] > last) continue
+    try {
+      const batch: NewsFlashData = JSON.parse(await readFile(join(root, name), 'utf8'))
+      const at = Date.parse(batch.asof)
+      if (
+        !Number.isFinite(at) ||
+        !Array.isArray(batch.items) ||
+        !providers.every((source) => typeof batch.sources[source] === 'boolean')
+      )
+        throw Error()
+      if (at < start || at > end) continue
+      batch.items = batch.items.filter(
+        (item) =>
+          typeof item.title === 'string' &&
+          Array.isArray(item.stocks) &&
+          Date.parse(item.time) >= start &&
+          Date.parse(item.time) <= at,
+      )
+      batches.push(batch)
+    } catch {
+      warnings.push('跳过损坏的快讯归档 ' + name)
+    }
+  }
+  const latest = batches[0]
+  const expected = slots.filter((slot) => slot <= shanghaiClockAt(end).minutes).at(-1)
+  const stale =
+    !latest ||
+    expected === undefined ||
+    !isTradingDay(last) ||
+    todayShanghai(Date.parse(latest.asof)) !== last ||
+    shanghaiClockAt(Date.parse(latest.asof)).minutes < expected
+  if (!latest) warnings.push('没有可用的本地快讯批次')
+  else if (stale) warnings.push('快讯已过期，最近计划时段缺失')
+  if (latest) {
+    const missing = providers.filter((source) => !latest.sources[source])
+    if (missing.length) warnings.push('最近批次缺失来源：' + missing.join('、'))
+  }
+  const ids = new Set<string>()
+  const items = mergeFlashItems(
+    batches.map((batch) =>
+      batch.items.filter(({ id }) => {
+        if (ids.has(id)) return false
+        ids.add(id)
+        return true
+      }),
+    ),
+    limit,
+  )
   return {
-    asof: new Date().toISOString(),
-    items,
-    sources: { eastmoney: emItems.length > 0, cls: clsItems.length > 0, sina: sinaItems.length > 0 },
+    asof: latest?.asof ?? '',
+    items: stale ? [] : items,
+    sources: stale ? { ...unavailable } : latest.sources,
+    stale,
+    warnings,
+  }
+}
+
+export async function fetchNewsFlash(cutoff = Date.now()): Promise<NewsFlashData> {
+  if (!Number.isFinite(cutoff)) throw Error('无效快讯截止时间')
+  const now = Math.min(cutoff, Date.now())
+  return readBatches(now - 24 * 3600000, now, 80)
+}
+
+export async function fetchNewsFlashWindow(
+  windowStart: string,
+  windowEnd: string,
+  _pages = 4,
+): Promise<NewsFlashWindowData> {
+  const start = Date.parse(windowStart)
+  const end = Math.min(Date.parse(windowEnd), Date.now())
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start)
+    throw Error('无效快讯时间窗口')
+  const data = await readBatches(start, end, 500)
+  const warnings = [
+    ...(data.warnings ?? []),
+    '快讯仅按计划采集各源首页，窗口可能截断或存在跨日缺口',
+  ]
+  return {
+    ...data,
     windowStart,
     windowEnd,
-    sourceCoverage: { fetched: ['eastmoney', 'cls', 'sina'], succeeded, warnings },
+    sourceCoverage: {
+      fetched: data.asof ? [...providers] : [],
+      succeeded: providers.filter((source) => data.sources[source]),
+      warnings,
+    },
   }
 }
 
-/**
- * 手动刷新用 expire 而非 clear:强制下一次 GET 重取,但保留旧值。
- * 双源全挂时用户最可能点刷新——clear 会把 serve-stale 依赖的唯一好副本
- * 也删掉,之后所有请求(包括其他会话)都变 500,直到上游恢复。
- */
+// Kept for old clients. Refreshing a page must never invalidate the scheduled archive.
 export function clearNewsFlashCache(): void {
-  flashCache.expire()
+  // Local batches are read from disk on every request.
 }

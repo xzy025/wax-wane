@@ -39,6 +39,7 @@ import {
   type PromotionLane,
   type PromotionStatistics,
 } from '../hooks/useLadderAnalysis'
+import AuctionResearchPanel from './AuctionResearchPanel'
 import MarketDatePicker from '../components/MarketDatePicker'
 import PremarketWorkbench from '../components/PremarketWorkbench'
 import RelayHistoryPanel from '../components/relay/RelayHistoryPanel'
@@ -2746,6 +2747,8 @@ export default function LadderView({ t, language }: LadderViewProps) {
           t={copy}
         />
       )}
+
+      {mode === 'single' && <AuctionResearchPanel refreshKey={liveRefreshKey} />}
 
       {mode === 'single' && /^limit-ladder-v[3456]$/.test(data?.ruleVersion ?? '') && (
         <AuctionBriefPanel state={auctionBriefs} error={auctionBriefError} t={copy} />

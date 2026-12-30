@@ -301,7 +301,7 @@ function themeStateLabel(state: AuctionThemeDirection['state']): string {
 }
 
 function notificationEnabled(): boolean {
-  return process.env.AUCTION_PUSH_ENABLED === 'true'
+  return process.env.AUCTION_PUSH_ENABLED === 'true' && process.env.AUCTION_RESEARCH_PUSH_ENABLED !== 'true'
 }
 
 function serverChanConfigured(): boolean {
@@ -1141,7 +1141,9 @@ export async function generateAndDispatchAuctionBrief(
     pushId: null,
     error:
       status === 'disabled'
-        ? 'AUCTION_PUSH_ENABLED 未启用'
+        ? process.env.AUCTION_RESEARCH_PUSH_ENABLED === 'true'
+          ? '已启用 09:27 竞价汇总，旧版简报仅归档'
+          : 'AUCTION_PUSH_ENABLED 未启用'
         : status === 'not-configured'
           ? 'SERVERCHAN_SEND_KEY 未配置'
           : '',

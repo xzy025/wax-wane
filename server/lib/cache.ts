@@ -1,3 +1,4 @@
+import { withCollector } from './collectionMeter'
 // Shared in-memory cache for market-data fetchers.
 //
 // Replaces the cachedData/cacheTime/CACHE_TTL/clearCache template that was
@@ -138,7 +139,7 @@ export function createCache<T>(opts: CacheOptions<T>): Cache<T> {
 
       inflight = (async () => {
         try {
-          const fresh = await opts.fetcher()
+          const fresh = await withCollector(opts.name, opts.fetcher)
           value = fresh
           timestamp = Date.now()
           return fresh

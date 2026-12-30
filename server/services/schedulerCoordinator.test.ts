@@ -29,6 +29,7 @@ describe('scheduler coordinator', () => {
       moneyFlow: () => undefined,
       firstBoard: () => undefined,
       settlement: () => undefined,
+      newsFlash: () => undefined,
     }
 
     expect(startSchedulerCoordinator({ intervalMs: 1000, runImmediately: false, jobs })).toBe(true)
@@ -61,6 +62,7 @@ describe('scheduler coordinator', () => {
         fastCalls += 1
       },
       settlement: () => undefined,
+      newsFlash: () => undefined,
     }
 
     startSchedulerCoordinator({ intervalMs: 1000, runImmediately: false, jobs })

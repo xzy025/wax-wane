@@ -11,6 +11,13 @@ describe('local relay archive', () => {
   let base: string
   const app = express().use(relayHistory)
   const server = app.listen(0, '127.0.0.1')
+  it('protects auction files and rejects invalid trading dates', async () => {
+    const url = base.replace('/history', '/auction-research')
+    expect((await fetch(url, { headers: { origin: 'https://invalid.example' } })).status).toBe(403)
+    expect((await fetch(url + '?date=2024-02-31')).status).toBe(400)
+    expect((await fetch(url + '?path=abc')).status).toBe(400)
+    expect((await fetch(url)).headers.get('cache-control')).toBe('private, no-store')
+  })
   beforeAll(async () => {
     if (!server.listening) await once(server, 'listening')
     const addr = server.address()

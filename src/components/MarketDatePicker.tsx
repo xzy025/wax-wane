@@ -9,6 +9,7 @@ interface MarketDatePickerProps {
   selectedDate: string
   onSelect: (date: string) => void
   onRefresh: () => void
+  refreshDisabled?: boolean
   t: Translation
   /** 若提供，仅集合内的日期可选（用于屏蔽节假日；不提供则仅周末+30天范围校验，保持原行为）。 */
   availableDates?: Set<string>
@@ -85,7 +86,7 @@ function getMonthDays(
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
-export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t, availableDates }: MarketDatePickerProps) {
+export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, refreshDisabled, t, availableDates }: MarketDatePickerProps) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -164,7 +165,7 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, t,
       <button className="date-picker-btn" type="button" onClick={() => setOpen(!open)}>
         {formatDisplay(selectedDate)}
       </button>
-      <button className="date-picker-refresh" type="button" onClick={onRefresh} title="刷新数据">
+      <button className="date-picker-refresh" type="button" disabled={refreshDisabled} onClick={onRefresh} title="刷新数据">
         <ArrowClockwise size={14} />
       </button>
 

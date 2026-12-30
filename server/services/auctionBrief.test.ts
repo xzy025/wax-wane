@@ -293,6 +293,7 @@ function fixtures(overrides: {
 beforeEach(() => {
   archiveRoot = mkdtempSync(join(tmpdir(), 'auction-brief-'))
   process.env.LADDER_ARCHIVE_ROOT = archiveRoot
+  vi.stubEnv('AUCTION_RESEARCH_PUSH_ENABLED', 'false')
   process.env.AUCTION_PUSH_ENABLED = 'true'
   process.env.AUCTION_BRIEF_AI_ENABLED = 'false'
 })
@@ -304,6 +305,7 @@ afterEach(() => {
   process.env.AUCTION_BRIEF_AI_ENABLED = originalEnv.aiEnabled
   if (originalEnv.sendKey == null) delete process.env.SERVERCHAN_SEND_KEY
   else process.env.SERVERCHAN_SEND_KEY = originalEnv.sendKey
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
 
@@ -533,6 +535,18 @@ describe('auction brief delivery', () => {
     )
     expect(result.attempts).toBe(1)
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('archives without sending legacy alerts when the daily digest is enabled', async () => {
+    vi.stubEnv('AUCTION_RESEARCH_PUSH_ENABLED', 'true')
+    const { analysis, nextDay } = fixtures()
+    const send = vi.fn()
+    const result = await generateAndDispatchAuctionBrief(
+      { phase: 'auction-final', analysis, nextDay },
+      { provider: { name: 'serverchan', configured: true, send }, polish: async (brief) => brief },
+    )
+    expect(result.delivery.status).toBe('disabled')
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('archives once and suppresses duplicate scheduler ticks without storing secrets', async () => {

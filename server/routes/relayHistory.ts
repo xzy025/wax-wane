@@ -7,6 +7,8 @@ import { isTradingDay, shanghaiClockAt } from '../services/tradingCalendar'
 import { parseRelayHistory } from '../services/relayHistoryParser'
 import { buildRelayFive, readRelayTrend } from '../services/relayFive'
 
+import { loadAuction, validAuctionDate } from '../services/auctionResearch'
+
 const router = Router()
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 function localRequest(req: Request) {
@@ -45,6 +47,23 @@ async function index(root: string) {
   }
   return { plans, auctions }
 }
+
+router.get('/api/relay/auction-research', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store')
+  if (!localRequest(req)) return res.status(403).json({ error: '竞价研究仅限本机访问' })
+  const date = req.query.date
+  try {
+    if (
+      Object.keys(req.query).some((k) => k !== 'date' && k !== 'source') ||
+      (req.query.source !== undefined && req.query.source !== 'replay') ||
+      (date !== undefined && (typeof date !== 'string' || !validAuctionDate(date)))
+    )
+      return res.status(400).json({ error: '请指定有效交易日' })
+    return res.json(await loadAuction(date, req.query.source === 'replay'))
+  } catch {
+    return res.status(503).json({ error: '本地竞价档案读取失败' })
+  }
+})
 
 router.get(['/api/relay/history', '/api/relay/trend'], (req, res, next) => {
   res.set('Cache-Control', 'private, no-store')

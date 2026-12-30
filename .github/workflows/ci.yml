@@ -52,7 +52,10 @@ jobs:
         run: npm run test:server
 
       - name: Offline relay market data checks
-        run: python3 -B server/scripts/test_relayBars.py
+        run: |
+          python3 -B server/scripts/test_relayBars.py
+          python3 -B -m unittest discover -s server/scripts -p 'test_*tdx_auction.py'
+          python3 -B server/scripts/test_audit_workbuddy_quotes.py
 
       - name: Production build
         run: npm run build

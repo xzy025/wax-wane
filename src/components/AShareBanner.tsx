@@ -17,6 +17,7 @@ import {
 import { useAShareData, calcProfitabilityScore } from '../hooks/useAShareData'
 import { useSentiment } from '../hooks/useSentiment'
 import { useHighs, type HighStock } from '../hooks/useHighs'
+import { getLastTradingDay } from '../utils/marketHistory'
 import type { Translation } from '../types'
 
 interface AShareBannerProps {
@@ -104,17 +105,14 @@ function tempStyle(temp: number, s: Translation['sentiment']): { color: string; 
 export default function AShareBanner({ t, date }: AShareBannerProps) {
   const { data, loading, error, lastUpdated, status, refresh } = useAShareData(date)
   const { data: sentiment, status: sentimentStatus, refresh: refreshSentiment } = useSentiment(date)
-  const { data: highs, refresh: refreshHighs } = useHighs(date)
+  const { data: highs, loading: scanning, error: scanError, refresh: refreshHighs } = useHighs(date)
   const hasData = !!data
   const [prevHighExpanded, setPrevHighExpanded] = useState(false)
   const [high52wExpanded, setHigh52wExpanded] = useState(false)
 
-  // One refresh button drives A-share quotes, sentiment, and highs (each cheap
-  // call hits its own endpoint; the heavy highs scan stays off /api/ashare).
   const handleRefresh = () => {
     refresh()
     refreshSentiment()
-    refreshHighs()
   }
 
   // A partial volume history alone does not invalidate fresh breadth + limit pools.
@@ -126,8 +124,11 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
   const score = data && inputsReady
     ? calcProfitabilityScore(data.limitUpCount, data.limitDownCount, data.advance, data.decline)
     : null
-  const adRatio = data && data.advance != null && data.decline != null && data.decline > 0
-    ? (data.advance / data.decline).toFixed(2)
+  const breadthMissing = quality?.breadth?.status === 'unavailable'
+  const advance = breadthMissing ? null : data?.advance
+  const decline = breadthMissing ? null : data?.decline
+  const adRatio = advance != null && decline != null && decline > 0
+    ? (advance / decline).toFixed(2)
     : '--'
 
   return (
@@ -145,6 +146,12 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
           >
             <ArrowClockwise size={14} aria-hidden="true" />
           </button>
+          {hasData && (!date || date === getLastTradingDay()) && (
+            <button type="button" className="sc-scan-btn" disabled={scanning} onClick={refreshHighs}>
+              {scanning ? t.ashare.loading : t.ashare.scanHighs}
+            </button>
+          )}
+          {scanError && <span role="alert">{t.ashare.scanHighs} · {t.ashare.error}</span>}
           {lastUpdated && (
             <span>
               {t.ashare.lastUpdated} {lastUpdated.toLocaleTimeString()}
@@ -233,7 +240,7 @@ export default function AShareBanner({ t, date }: AShareBannerProps) {
                   {t.ashare.advance}/{t.ashare.decline}
                 </div>
                 <div className="ashare-stat-value">
-                  <span className="up">{data.advance ?? '—'}</span>/<span className="down">{data.decline ?? '—'}</span>
+                  <span className="up">{advance ?? '—'}</span>/<span className="down">{decline ?? '—'}</span>
                 </div>
               </div>
             </div>

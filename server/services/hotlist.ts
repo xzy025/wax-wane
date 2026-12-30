@@ -1,13 +1,14 @@
 // Hot Stock Rankings
 // Sources: 东方财富 + 同花顺 + 龙虎榜 + 淘股吧
 
+import { todayShanghai } from '../lib/time'
 import { EM_HEADERS } from '../lib/emHeaders'
 import { emFetch } from '../lib/emFetch'
-import { liveQuoteHosts } from '../market-data/liveSourcePolicy'
-import { createCache, sessionTtl } from '../lib/cache'
+import { withDeadline } from '../lib/deadline'
+import { createMarketCache, sessionTtl } from '../lib/cache'
 import { createComponentQuality, type DataComponentQuality } from '../market-data/dataQuality'
 import { staleSourceQuality } from '../lib/lastGood'
-import { fetchThsWebHotList, type ThsWebHotListResult } from '../market-data/providers/ths/web'
+import { fetchThsWebHotList } from '../market-data/providers/ths/web'
 import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
 
@@ -42,7 +43,8 @@ export interface HotListData {
   }
 }
 
-const hotListCache = createCache<HotListData>({
+const hotListCache = createMarketCache<HotListData>({
+  splitAtClose: true,
   name: 'HotList',
   ttl: sessionTtl(60_000, 30 * 60_000),
   fetcher: fetchHotListFresh,
@@ -60,7 +62,7 @@ const hotListCache = createCache<HotListData>({
 })
 
 export function clearHotListCache() {
-  hotListCache.clear()
+  hotListCache.expire()
 }
 
 // ── 东方财富 热搜榜 ─────────────────────────────────────
@@ -86,12 +88,15 @@ export function mergeHotNames(stocks: HotStock[], quotes: HotNameQuote[]): HotSt
   })
 }
 
+type HotDetails = Record<string, { f12: string; f14?: string; f3?: number; f124?: number }>
+
 interface EastMoneyHotResult {
   stocks: HotStock[]
   detail: 'eastmoney' | 'tencent' | 'missing'
+  usedTencent: boolean
 }
 
-async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
+export async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
   try {
     // Step 1: Get hot stock codes
     const url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
@@ -105,78 +110,62 @@ async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
       console.warn('[HotList] EastMoney step1 (getAllCurrentList) HTTP', res.status)
       throw new Error(`EastMoney HTTP ${res.status}`)
     }
-    const json = await res.json() as any
+    const json = await res.json() as { data?: Array<{ sc?: string }> }
     if (!json.data?.length) {
       console.warn('[HotList] EastMoney step1 returned no data')
       throw new Error('EastMoney payload contained no ranking data')
     }
 
-    // Step 1 gave us the real ranked codes. Enrich with name/change in step 2,
-    // but isolate its failure: push2 is flaky in some environments, and a thrown
-    // detail fetch must NOT discard the valid ranking from step 1.
-    const secids = json.data.map((d: any) => {
-      const code = d.sc?.replace(/^(sh|sz)/i, '') ?? ''
-      const prefix = d.sc?.toUpperCase().startsWith('SZ') ? '0' : '1'
-      return `${prefix}.${code}`
-    }).join(',')
-
-    const detailMap = await fetchEastMoneyDetail(secids)
-
-    let stocks: HotStock[] = json.data.map((d: any, i: number) => {
-      const code = d.sc?.replace(/^(sh|sz)/i, '') ?? ''
-      const detail = detailMap[code]
+    // Preserve original ranks. One Tencent batch, then only missing EM details.
+    const target = todayShanghai()
+    const secids = new Map<string, string>()
+    let stocks: HotStock[] = json.data.map((d: { sc?: string }, i: number) => {
+      const match = /^(sh|sz|bj)(\d{6})$/i.exec(d.sc ?? '')
+      if (!match || secids.has(match[2])) throw new Error('Invalid or duplicate hot ranking')
+      const code = match[2]
+      secids.set(code, (match[1].toLowerCase() === 'sh' ? '1.' : '0.') + code)
+      return { rank: i + 1, code, name: code, changePct: null, tags: [] }
+    })
+    try {
+      const quotes = await withDeadline(fetchTencentQuotesByCodes([...secids.keys()]), 3500, 'hot quotes')
+      stocks = mergeHotNames(stocks, quotes.filter(q =>
+        q.tradeDate === target && q.price > 0 && q.prevClose > 0 && Number.isFinite(q.changePct),
+      ))
+    } catch {
+      // The original ranking remains usable.
+    }
+    const missing = (row: HotStock) => !row.name || row.name === row.code || row.changePct == null
+    const gaps = stocks.filter(missing)
+    if (!gaps.length) return { stocks, detail: 'tencent', usedTencent: true }
+    const usedTencent = stocks.some(row => row.changePct != null)
+    const details = await withDeadline(
+      fetchEastMoneyDetail(gaps.map(row => secids.get(row.code)).join(',')), 3500, 'hot detail',
+    ).catch(() => ({} as HotDetails))
+    stocks = stocks.map(row => {
+      const d = details[row.code]
+      if (!d) return row
+      const at = d.f124
+      const current = typeof at === 'number' && at > 0 && at * 1000 <= Date.now() &&
+        todayShanghai(at * 1000) === target
       return {
-        rank: i + 1,
-        code,
-        name: detail?.f14 ?? code,
-        changePct: detail?.f3 ?? null,
-        tags: [],
+        ...row,
+        name: row.name === row.code && typeof d.f14 === 'string' && d.f14.trim() ? d.f14 : row.name,
+        changePct: row.changePct ?? (current && typeof d.f3 === 'number' && Number.isFinite(d.f3) ? d.f3 : null),
       }
     })
-    const detailComplete = stocks.every((stock) => stock.name && stock.name !== stock.code && stock.changePct != null)
-    if (detailComplete) return { stocks, detail: 'eastmoney' }
-    try {
-      const quotes = await fetchTencentQuotesByCodes(stocks.map((stock) => stock.code))
-      stocks = mergeHotNames(stocks, quotes.map((quote) => ({
-        code: quote.code,
-        name: quote.name,
-        changePct: quote.changePct,
-      })))
-      const stillMissing = stocks.some((stock) => !stock.name || stock.name === stock.code)
-      return { stocks, detail: stillMissing ? 'missing' : 'tencent' }
-    } catch (err) {
-      console.warn('[HotList] Tencent name fallback failed:', err instanceof Error ? err.message : err)
-      return { stocks, detail: 'missing' }
-    }
+    return { stocks, detail: stocks.some(missing) ? 'missing' : usedTencent ? 'tencent' : 'eastmoney', usedTencent }
   } catch (err) {
     console.warn('[HotList] EastMoney hot search failed:', err instanceof Error ? err.message : err)
     throw err
   }
 }
 
-/**
- * Fetch name/change details for a comma-separated secids list. Tries push2 then
- * the more reliable push2delay mirror. Always resolves to a (possibly empty) map
- * so the caller's ranking survives even when both hosts are unreachable.
- */
-async function fetchEastMoneyDetail(secids: string): Promise<Record<string, any>> {
-  const hosts = liveQuoteHosts(['push2.eastmoney.com', 'push2delay.eastmoney.com'])
-  for (const host of hosts) {
-    try {
-      const url = `https://${host}/api/qt/ulist.np/get?fltt=2&secids=${secids}&fields=f2,f3,f12,f14`
-      const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 5000 })
-      if (!res.ok) continue
-      const json = await res.json() as any
-      const diff = json.data?.diff ?? []
-      if (!diff.length) continue
-      const map: Record<string, any> = {}
-      for (const d of diff) map[d.f12] = d
-      return map
-    } catch (err) {
-      console.warn(`[HotList] detail fetch via ${host} failed:`, err instanceof Error ? err.message : err)
-    }
-  }
-  return {}
+async function fetchEastMoneyDetail(secids: string): Promise<HotDetails> {
+  const url = 'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=' + secids + '&fields=f2,f3,f12,f14,f124'
+  const res = await emFetch(url, { headers: EM_HEADERS, timeoutMs: 3000, signal: AbortSignal.timeout(3500) })
+  if (!res.ok) return {}
+  const payload = await res.json() as { data?: { diff?: Array<{ f12: string }> } }
+  return Object.fromEntries((payload.data?.diff ?? []).map(d => [d.f12, d]))
 }
 
 // ── 同花顺 热榜 ─────────────────────────────────────────
@@ -219,7 +208,7 @@ async function fetchHotListFresh(): Promise<HotListData> {
   ])
 
   const receivedAt = new Date().toISOString()
-  const asOf = receivedAt.slice(0, 10)
+  const asOf = todayShanghai()
   const failure = (result: PromiseSettledResult<unknown>, fallback: string) =>
     result.status === 'rejected'
       ? result.reason instanceof Error ? result.reason.message : String(result.reason)
@@ -229,18 +218,14 @@ async function fetchHotListFresh(): Promise<HotListData> {
   const keepEm = emFailed && (previous?.eastmoney.length ?? 0) > 0
   const keepDt = dtFailed && (previous?.dragonTiger.length ?? 0) > 0
   const emDetail = eastmoney.status === 'fulfilled' ? eastmoney.value.detail : null
-  const emNameWarning = emDetail === 'tencent'
-    ? 'East Money quote detail unavailable; names from Tencent'
-    : emDetail === 'missing'
-      ? 'East Money quote detail unavailable'
-      : ''
+  const emNameWarning = emDetail === 'missing' ? '部分热榜行情明细缺失' : ''
   const sourceStatus = {
     eastmoney: keepEm
       ? staleSourceQuality('eastmoney', 'eastmoney', previous?.sourceStatus.eastmoney, failure(eastmoney, 'EastMoney unavailable'))
       : eastmoney.status === 'fulfilled'
       ? createComponentQuality('eastmoney', {
-        source: emDetail === 'tencent' ? 'eastmoney+tencent' : 'eastmoney',
-        status: emDetail === 'eastmoney' ? 'full' : 'degraded',
+        source: eastmoney.value.usedTencent ? 'eastmoney+tencent' : 'eastmoney',
+        status: emDetail === 'missing' ? 'degraded' : 'full',
         asOf,
         receivedAt,
         ...(emNameWarning ? { warnings: [emNameWarning], missingReasons: [emNameWarning] } : {}),
@@ -274,9 +259,9 @@ async function fetchHotListFresh(): Promise<HotListData> {
         missingReasons: [failure(dragonTiger, 'Dragon tiger unavailable')],
       }),
   }
-  const emData = keepEm ? previous!.eastmoney : eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
+  const emData = keepEm && previous ? previous.eastmoney : eastmoney.status === 'fulfilled' ? eastmoney.value.stocks : []
   const thsData: HotStock[] = ths.status === 'fulfilled' ? ths.value.data : []
-  const dtData = keepDt ? previous!.dragonTiger : dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
+  const dtData = keepDt && previous ? previous.dragonTiger : dragonTiger.status === 'fulfilled' ? dragonTiger.value : []
 
   // All three failed (as distinct from three observed empty lists): retain the
   // cache's last-good response rather than replacing it with an empty success.

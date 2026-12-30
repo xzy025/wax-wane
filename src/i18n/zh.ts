@@ -1309,6 +1309,7 @@ export default {
     promotionRate: '连板晋级率',
     prevHigh: '前期高点',
     high52w: '52周新高',
+    scanHighs: '扫描新高',
     highsHint: '今日强势股中，接近或突破参考高点的家数（点击展开）',
     atHigh: '新高',
     gapToHigh: '距',
