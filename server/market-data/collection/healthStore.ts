@@ -39,6 +39,10 @@ export class MarketCenterHealthStore {
     return safeJoin(this.root, 'health', `${dataset}.json`)
   }
 
+  private sourcePath(source: string): string {
+    return safeJoin(this.root, 'health', 'sources', `${source}.json`)
+  }
+
   readDataset(dataset: MarketCenterDataset): DatasetHealthRecord {
     const p = this.datasetPath(dataset)
     if (!fs.existsSync(p)) return defaultDatasetHealth(dataset, new Date().toISOString())
@@ -49,6 +53,10 @@ export class MarketCenterHealthStore {
     }
   }
 
+  /**
+   * Mark an attempt without bumping request counters again in success/failure.
+   * requests increments exactly once per attempt here.
+   */
   recordAttempt(dataset: MarketCenterDataset, at = new Date().toISOString()): DatasetHealthRecord {
     const current = this.readDataset(dataset)
     const next: DatasetHealthRecord = {
@@ -65,13 +73,12 @@ export class MarketCenterHealthStore {
     snapshotId: string
     at?: string
     nextDueAt?: string | null
-    sent?: number
   }): DatasetHealthRecord {
     const at = input.at ?? new Date().toISOString()
     const current = this.readDataset(input.dataset)
     const next: DatasetHealthRecord = {
       ...current,
-      lastAttemptAt: at,
+      lastAttemptAt: current.lastAttemptAt ?? at,
       lastSuccessAt: at,
       nextDueAt: input.nextDueAt ?? current.nextDueAt,
       failureKind: 'none',
@@ -79,8 +86,7 @@ export class MarketCenterHealthStore {
       cooldownUntil: null,
       lastErrorClass: null,
       lastSuccessSnapshotId: input.snapshotId,
-      requests: current.requests + (current.lastAttemptAt === at ? 0 : 1),
-      sent: current.sent + (input.sent ?? 0),
+      // Do NOT increment requests here — recordAttempt owns that counter.
     }
     atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
     return next
@@ -93,23 +99,92 @@ export class MarketCenterHealthStore {
     at?: string
     cooldownUntil?: string | null
     nextDueAt?: string | null
+    durationMs?: number
   }): DatasetHealthRecord {
     const at = input.at ?? new Date().toISOString()
     const current = this.readDataset(input.dataset)
     // Failures update health only — never clear lastSuccess*.
     const next: DatasetHealthRecord = {
       ...current,
-      lastAttemptAt: at,
+      lastAttemptAt: current.lastAttemptAt ?? at,
       failureKind: input.kind,
       consecutiveFailures: current.consecutiveFailures + 1,
       lastErrorClass: input.errorClass ?? input.kind,
       cooldownUntil: input.cooldownUntil ?? current.cooldownUntil,
       nextDueAt: input.nextDueAt ?? current.nextDueAt,
       errors: current.errors + 1,
-      requests: current.requests + (current.lastAttemptAt === at ? 0 : 1),
+      // Do NOT increment requests here — recordAttempt owns that counter.
     }
     atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
+    if (input.durationMs != null) {
+      this.recordSourceMetrics({
+        source: input.dataset,
+        durationMs: input.durationMs,
+        error: true,
+        failureKind: input.kind,
+      })
+    }
     return next
+  }
+
+  /** Record real send/retry/duration metrics after a collection attempt. */
+  recordRequestMetrics(input: {
+    dataset: MarketCenterDataset
+    sent: number
+    retries: number
+    durationMs: number
+    at?: string
+    failureKind?: FailureKind
+  }): DatasetHealthRecord {
+    const current = this.readDataset(input.dataset)
+    const next: DatasetHealthRecord = {
+      ...current,
+      sent: current.sent + Math.max(0, input.sent),
+      retries: current.retries + Math.max(0, input.retries),
+    }
+    atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
+    this.recordSourceMetrics({
+      source: input.dataset,
+      durationMs: input.durationMs,
+      sent: input.sent,
+      retries: input.retries,
+      error: Boolean(input.failureKind && input.failureKind !== 'none'),
+      failureKind: input.failureKind,
+    })
+    return next
+  }
+
+  recordSourceMetrics(input: {
+    source: string
+    durationMs: number
+    sent?: number
+    retries?: number
+    error?: boolean
+    failureKind?: FailureKind
+  }): SourceHealthRecord {
+    const current = this.readSource(input.source)
+    const next: SourceHealthRecord = {
+      ...current,
+      monitored: true,
+      requests: current.requests + 1,
+      sent: current.sent + Math.max(0, input.sent ?? 0),
+      retries: current.retries + Math.max(0, input.retries ?? 0),
+      errors: current.errors + (input.error ? 1 : 0),
+      lastDurationMs: input.durationMs,
+    }
+    const writable: SourceHealthRecord = {
+      source: next.source,
+      requests: next.requests,
+      sent: next.sent,
+      retries: next.retries,
+      errors: next.errors,
+      lastDurationMs: next.lastDurationMs,
+      statsStartedAt: next.statsStartedAt,
+      monitored: true,
+    }
+    ensureDir(safeJoin(this.root, 'health', 'sources'))
+    atomicWrite(this.sourcePath(input.source), JSON.stringify(writable, null, 2))
+    return writable
   }
 
   setNextDue(dataset: MarketCenterDataset, nextDueAt: string | null): void {
@@ -118,7 +193,7 @@ export class MarketCenterHealthStore {
   }
 
   readSource(source: string): SourceHealthRecord {
-    const p = safeJoin(this.root, 'health', 'sources', `${source}.json`)
+    const p = this.sourcePath(source)
     if (!fs.existsSync(p)) {
       return {
         source,

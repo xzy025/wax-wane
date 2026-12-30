@@ -2,6 +2,7 @@ import { emFetchDebugState } from '../../lib/emFetch'
 import { getMarketCenterMode } from './mode'
 import { getMarketCenterHealthStore } from './healthStore'
 import { getMarketCenterStore } from './store'
+import { evaluateSnapshotFreshness } from './freshness'
 import { MARKET_CENTER_DATASETS, type MarketCenterDataset } from './types'
 
 export function buildMarketHealthReport(nowMs = Date.now()) {
@@ -18,7 +19,10 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
 
   const datasets = MARKET_CENTER_DATASETS.map((dataset: MarketCenterDataset) => {
     const record = health.readDataset(dataset)
-    const latest = store.readLatest(dataset)
+    const detailed = store.readLatestDetailed(dataset)
+    const latest = detailed?.snapshot ?? null
+    const freshness = latest ? evaluateSnapshotFreshness(latest, nowMs) : null
+    const source = health.readSource(dataset)
     return {
       dataset,
       health: {
@@ -36,6 +40,15 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
         retries: record.retries,
         errors: record.errors,
       },
+      source: {
+        monitored: source.monitored,
+        requests: source.requests,
+        sent: source.sent,
+        retries: source.retries,
+        errors: source.errors,
+        lastDurationMs: source.lastDurationMs,
+        statsStartedAt: source.statsStartedAt,
+      },
       latest: latest
         ? {
             snapshotId: latest.snapshotId,
@@ -44,8 +57,11 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
             receivedAt: latest.receivedAt,
             firstSeenAt: latest.firstSeenAt,
             publishedAt: latest.publishedAt,
+            expiresAt: latest.expiresAt,
             providerAt: latest.providerAt,
             components: latest.components,
+            recoveredFromCorruption: detailed?.recoveredFromCorruption ?? false,
+            freshness,
           }
         : null,
     }
@@ -55,6 +71,7 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
     const score = (row: (typeof datasets)[number]) => {
       if (row.health.consecutiveFailures > 0) return 0
       if (!row.latest) return 1
+      if (row.latest.freshness?.demoteFromFull) return 1
       return 2
     }
     const d = score(a) - score(b)
@@ -73,6 +90,7 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
     notes: [
       'This endpoint is read-only and never triggers upstream collection.',
       'Source counters that cannot be measured are reported as unmonitored.',
+      'Expired or wrong-day snapshots are demoted from full and rejected for strategy input.',
     ],
   }
 }

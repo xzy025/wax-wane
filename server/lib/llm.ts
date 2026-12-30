@@ -68,6 +68,13 @@ function getProxyAgent(): SocksProxyAgent | undefined {
 }
 
 export async function fetchWithProxy(url: string, options: any = {}): Promise<FetchResponse> {
+  try {
+    const { mergeCollectionAbort } = await import('../market-data/collection/collectionAbort')
+    const merged = mergeCollectionAbort(options?.signal)
+    if (merged) options = { ...options, signal: merged }
+  } catch {
+    // collection abort helper unavailable during early boot
+  }
   const hostname = new URL(url).hostname
   const isMarket = ['eastmoney.com', 'sinajs.cn', 'gtimg.cn', 'finance.qq.com', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn']
     .some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))

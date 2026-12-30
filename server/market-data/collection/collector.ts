@@ -4,17 +4,18 @@ import { getMarketCenterHealthStore } from './healthStore'
 import { marketCenterPhaseAt } from './phase'
 import { publishAShareSnapshot, publishHotListSnapshot } from './publisher'
 import { resolveMarketCenterRoot } from './paths'
+import { runWithCollectionAbort } from './collectionAbort'
 import { todayShanghai } from '../../lib/time'
 import type { FailureKind, MarketCenterDataset } from './types'
 
 export type CollectResult =
-  | { ok: true; dataset: MarketCenterDataset; snapshotId: string }
+  | { ok: true; dataset: MarketCenterDataset; snapshotId: string; publishedAt: string }
   | { ok: false; dataset: MarketCenterDataset; kind: FailureKind; reason: string; skipped?: boolean }
 
 function classifyError(err: unknown): { kind: FailureKind; errorClass: string } {
   const message = err instanceof Error ? err.message : String(err)
   const name = err instanceof Error ? err.name : 'Error'
-  if (/timeout|Timeout|aborted|AbortError/i.test(message) || name === 'AbortError') {
+  if (/timeout|Timeout|aborted|AbortError|deadline/i.test(message) || name === 'AbortError') {
     return { kind: 'timeout', errorClass: name }
   }
   if (/HTTP\s*[45]\d\d|status\s*[45]\d\d/i.test(message)) {
@@ -30,13 +31,43 @@ function classifyError(err: unknown): { kind: FailureKind; errorClass: string } 
   return { kind: 'unknown', errorClass: name }
 }
 
-async function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+class CollectionTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`collection deadline exceeded ${ms}ms`)
+    this.name = 'AbortError'
+  }
+}
+
+/**
+ * Enforce an absolute deadline. The AbortSignal is delivered to nested network
+ * requests via collection ALS + explicit signal args. Late resolutions after
+ * abort are discarded and never published.
+ */
+async function withCollectionDeadline<T>(
+  ms: number,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ms)
+  const abortPromise = new Promise<never>((_, reject) => {
+    const onAbort = () => reject(new CollectionTimeoutError(ms))
+    if (controller.signal.aborted) {
+      onAbort()
+      return
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+  })
   try {
-    return await work(controller.signal)
+    const result = await runWithCollectionAbort(controller.signal, () =>
+      Promise.race([work(controller.signal), abortPromise]),
+    )
+    if (controller.signal.aborted) {
+      throw new CollectionTimeoutError(ms)
+    }
+    return result
   } finally {
     clearTimeout(timer)
+    if (!controller.signal.aborted) controller.abort()
   }
 }
 
@@ -46,7 +77,14 @@ async function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promis
  */
 export async function collectMarketCenterDataset(
   dataset: MarketCenterDataset,
-  options?: { nowMs?: number; deadlineMs?: number; owner?: string; root?: string },
+  options?: {
+    nowMs?: number
+    deadlineMs?: number
+    owner?: string
+    root?: string
+    collectAShare?: (signal: AbortSignal) => Promise<unknown>
+    collectHotList?: (signal: AbortSignal) => Promise<unknown>
+  },
 ): Promise<CollectResult> {
   const mode = getMarketCenterMode()
   if (mode === 'legacy') {
@@ -57,9 +95,9 @@ export async function collectMarketCenterDataset(
     return { ok: false, dataset, kind: 'cancelled', reason: 'shadow mode forbids dedicated collector network path', skipped: true }
   }
 
-  const nowMs = options?.nowMs ?? Date.now()
-  const tradeDate = todayShanghai(nowMs)
-  const phase = marketCenterPhaseAt(nowMs)
+  const startedMs = options?.nowMs ?? Date.now()
+  const tradeDate = todayShanghai(startedMs)
+  const phase = marketCenterPhaseAt(startedMs)
   const scope = 'default'
   const root = options?.root ?? resolveMarketCenterRoot()
   const owner = options?.owner ?? `pid:${process.pid}:${dataset}`
@@ -74,24 +112,49 @@ export async function collectMarketCenterDataset(
     owner,
   })
   if (!lock) {
-    health.recordFailure({ dataset, kind: 'lock', errorClass: 'lock_busy', at: new Date(nowMs).toISOString() })
+    health.recordFailure({ dataset, kind: 'lock', errorClass: 'lock_busy', at: new Date(startedMs).toISOString() })
     return { ok: false, dataset, kind: 'lock', reason: 'writer lock busy' }
   }
 
-  health.recordAttempt(dataset, new Date(nowMs).toISOString())
+  health.recordAttempt(dataset, new Date(startedMs).toISOString())
   const deadlineMs = options?.deadlineMs ?? 45_000
+  const metricsStarted = Date.now()
 
   try {
     if (dataset === 'ashare') {
-      const { collectAShareDataFresh } = await import('../../services/ashare')
-      const data = await withDeadline(deadlineMs, async () => collectAShareDataFresh())
-      const pointer = publishAShareSnapshot(data, nowMs)
-      return { ok: true, dataset, snapshotId: pointer.snapshotId }
+      const data = await withCollectionDeadline(deadlineMs, async (signal) => {
+        if (options?.collectAShare) return options.collectAShare(signal)
+        const { collectAShareDataFresh } = await import('../../services/ashare')
+        return collectAShareDataFresh({ signal })
+      })
+      // Publish time is the actual publish instant, not the tick start.
+      const publishMs = Date.now()
+      const pointer = publishAShareSnapshot(data as never, publishMs)
+      health.recordRequestMetrics({
+        dataset,
+        sent: 1,
+        retries: 0,
+        durationMs: Date.now() - metricsStarted,
+        at: pointer.publishedAt,
+      })
+      return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
     }
-    const { collectHotListDataFresh } = await import('../../services/hotlist')
-    const data = await withDeadline(deadlineMs, async () => collectHotListDataFresh())
-    const pointer = publishHotListSnapshot(data, nowMs)
-    return { ok: true, dataset, snapshotId: pointer.snapshotId }
+
+    const data = await withCollectionDeadline(deadlineMs, async (signal) => {
+      if (options?.collectHotList) return options.collectHotList(signal)
+      const { collectHotListDataFresh } = await import('../../services/hotlist')
+      return collectHotListDataFresh({ signal })
+    })
+    const publishMs = Date.now()
+    const pointer = publishHotListSnapshot(data as never, publishMs)
+    health.recordRequestMetrics({
+      dataset,
+      sent: 1,
+      retries: 0,
+      durationMs: Date.now() - metricsStarted,
+      at: pointer.publishedAt,
+    })
+    return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
   } catch (err) {
     const classified = classifyError(err)
     health.recordFailure({
@@ -99,6 +162,7 @@ export async function collectMarketCenterDataset(
       kind: classified.kind,
       errorClass: classified.errorClass,
       at: new Date().toISOString(),
+      durationMs: Date.now() - metricsStarted,
     })
     return {
       ok: false,

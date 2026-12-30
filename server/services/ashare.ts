@@ -1786,7 +1786,8 @@ async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
 
 // ── Main export ────────────────────────────────────────────
 
-export async function collectAShareDataFresh(): Promise<AShareData> {
+export async function collectAShareDataFresh(options?: { signal?: AbortSignal }): Promise<AShareData> {
+  options?.signal?.throwIfAborted()
   return fetchAShareDataFresh()
 }
 

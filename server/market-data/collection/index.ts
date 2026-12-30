@@ -26,8 +26,11 @@ export {
 export {
   readLatestAShare,
   readLatestHotList,
+  readAShareAsOf,
+  readHotListAsOf,
   emptyAShareWaiting,
   emptyHotListWaiting,
+  isValidStrategyMarketInput,
   MarketCenterEmptyError,
 } from './reader'
 export {
@@ -41,5 +44,10 @@ export {
   resetMarketCenterSchedulerState,
   marketCenterIntradayActive,
   marketCenterSettlementDue,
+  collectionSlotId,
 } from './scheduler'
 export { buildMarketHealthReport } from './health'
+export { evaluateSnapshotFreshness, computeExpiresAt } from './freshness'
+export { tryClaimCollectionSlot, hasCollectionSlotClaim } from './slotDedup'
+export { tryAcquireDatasetLock, drainLockRecoveryEvents } from './lock'
+export { activeCollectionAbort, mergeCollectionAbort, runWithCollectionAbort } from './collectionAbort'

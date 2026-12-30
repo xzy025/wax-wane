@@ -8,6 +8,7 @@ import { createCollectionMeter } from './collectionMeter'
 
 import { setTimeout as delay } from 'node:timers/promises'
 import { fetchWithProxy } from './llm'
+import { mergeCollectionAbort } from '../market-data/collection/collectionAbort'
 import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
 import { createFileEmGate, createMemoryEmGate, type EmSharedGate } from './emSharedGate'
 
@@ -346,7 +347,8 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
   }
 
   async function emFetch(url: string, init: EmFetchInit = {}): Promise<Response> {
-    const { timeoutMs, signal, ...rest } = init
+    const { timeoutMs, signal: callerSignal, ...rest } = init
+    const signal = mergeCollectionAbort(callerSignal)
     const cls = classifyEmHost(url)
     if (!cls) {
       // 非东财域直通:不记账、不强加超时(调用方给了 timeoutMs 才补)

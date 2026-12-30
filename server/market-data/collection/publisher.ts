@@ -3,6 +3,8 @@ import { todayShanghai } from '../../lib/time'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
 import { ashareComponents, earliestReceivedAt, hotlistComponents, latestProviderAt } from './components'
+import { applyAShareFieldFallback, applyHotListFieldFallback } from './fieldFallback'
+import { computeExpiresAt } from './freshness'
 import { sha256Json } from './hash'
 import { getMarketCenterHealthStore } from './healthStore'
 import { marketCenterPhaseAt } from './phase'
@@ -21,24 +23,27 @@ function buildSnapshot<T>(input: {
   previousFirstSeenAt?: string | null
 }): MarketCenterSnapshot<T> {
   const nowMs = input.nowMs ?? Date.now()
+  // publishedAt must be the actual publish instant passed in by the collector.
   const publishedAt = new Date(nowMs).toISOString()
   const receivedAt = earliestReceivedAt(input.components, publishedAt)
   const firstSeenAt = input.previousFirstSeenAt && input.previousFirstSeenAt <= receivedAt
     ? input.previousFirstSeenAt
     : receivedAt
+  const tradeDate = input.tradeDate ?? todayShanghai(nowMs)
+  const phase = input.phase ?? marketCenterPhaseAt(nowMs)
   return {
     schemaVersion: 1,
     dataset: input.dataset,
     snapshotId: randomUUID(),
-    tradeDate: input.tradeDate ?? todayShanghai(nowMs),
-    phase: input.phase ?? marketCenterPhaseAt(nowMs),
+    tradeDate,
+    phase,
     scope: input.scope ?? 'default',
     source: input.source,
     providerAt: latestProviderAt(input.components),
     receivedAt,
     firstSeenAt,
     publishedAt,
-    expiresAt: null,
+    expiresAt: computeExpiresAt({ tradeDate, phase, receivedAt, nowMs }),
     payloadHash: sha256Json(input.payload),
     components: input.components,
     payload: input.payload,
@@ -48,11 +53,12 @@ function buildSnapshot<T>(input: {
 export function publishAShareSnapshot(data: AShareData, nowMs = Date.now()): LatestPointer {
   const store = getMarketCenterStore()
   const previous = store.readLatest<AShareData>('ashare')
-  const hash = sha256Json(data)
+  const merged = applyAShareFieldFallback(data, previous?.payload)
+  const hash = sha256Json(merged)
   const snapshot = buildSnapshot({
     dataset: 'ashare',
-    payload: data,
-    components: ashareComponents(data),
+    payload: merged,
+    components: ashareComponents(merged),
     source: 'ashare-adapters',
     nowMs,
     previousFirstSeenAt: previous && previous.payloadHash === hash ? previous.firstSeenAt : null,
@@ -69,11 +75,12 @@ export function publishAShareSnapshot(data: AShareData, nowMs = Date.now()): Lat
 export function publishHotListSnapshot(data: HotListData, nowMs = Date.now()): LatestPointer {
   const store = getMarketCenterStore()
   const previous = store.readLatest<HotListData>('hotlist')
-  const hash = sha256Json(data)
+  const merged = applyHotListFieldFallback(data, previous?.payload)
+  const hash = sha256Json(merged)
   const snapshot = buildSnapshot({
     dataset: 'hotlist',
-    payload: data,
-    components: hotlistComponents(data),
+    payload: merged,
+    components: hotlistComponents(merged),
     source: 'hotlist-adapters',
     nowMs,
     previousFirstSeenAt: previous && previous.payloadHash === hash ? previous.firstSeenAt : null,

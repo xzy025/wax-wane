@@ -196,7 +196,8 @@ async function fetchDragonTiger(): Promise<DragonTigerStock[]> {
 
 // ── Main export ─────────────────────────────────────────
 
-export async function collectHotListDataFresh(): Promise<HotListData> {
+export async function collectHotListDataFresh(options?: { signal?: AbortSignal }): Promise<HotListData> {
+  options?.signal?.throwIfAborted()
   return fetchHotListFresh()
 }
 
