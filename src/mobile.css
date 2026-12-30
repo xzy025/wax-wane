@@ -40,6 +40,17 @@ a,
   display: none;
 }
 
+/* Prevent implicit CSS grid tracks (auto) from expanding to the intrinsic width
+   of horizontal-scroll children (e.g. .dt-chips with 40+ concept chips). */
+.view-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.view-stack > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Smooth touch scroll utility defaults */
 .sc-tabs-scroll,
 .rtempo-scroll,
@@ -61,11 +72,12 @@ a,
 }
 
 /* ============================================================================
-   Primary Mobile & Compact Tablet Shell (<= 820px)
-   Covers iPhone SE (375), iPhone 14/15/16 (390-393), Pro Max (430),
-   Android mainstream (360-412), and landscape phones / small tablets.
+   Primary Mobile & Compact Tablet Shell (<= 820px portrait, or landscape phones
+   up to 1024px wide x <= 500px tall such as iPhone 844x390 / 932x430 & Android
+   800x360 / 915x412). Keeps Desktop (>= 1025px or height > 500px) untouched.
    ============================================================================ */
-@media (max-width: 820px) {
+@media (max-width: 820px),
+  (max-height: 500px) and (max-width: 1024px) and (orientation: landscape) {
   /* ── Prevent iOS Safari auto-zoom on form controls (< 16px triggers zoom) ── */
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
   textarea,
@@ -860,6 +872,32 @@ a,
   }
 
   /* ── MoneyFlowView (Dragon-Tiger) ── */
+  .moneyflow-view,
+  .moneyflow-view .dt-filter,
+  .dt-filter,
+  .dt-segs,
+  .dt-board,
+  .dt-col,
+  .dt-col-body,
+  .dt-card,
+  .dt-card-head,
+  .dt-card-sub,
+  .dt-seats,
+  .dt-seat-list {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .dt-filter {
+    overflow: hidden;
+  }
+
+  .dt-board,
+  .dt-board.cols-1,
+  .dt-board.cols-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .dt-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
@@ -874,6 +912,9 @@ a,
   }
 
   .dt-chips {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -889,6 +930,83 @@ a,
   .dt-chips .filter-chip {
     flex: 0 0 auto;
     white-space: nowrap;
+  }
+
+  .dt-card-sub {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  .dt-seat {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  /* ── Screener & Shared Status Bars (.alert-item, .sc-regime, .sc-tabs-scroll) ── */
+  .sc-tabs-scroll {
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  .sc-tabs-scroll .seg-group {
+    min-width: max-content;
+  }
+
+  .alert-item {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .alert-item > svg {
+    flex: 0 0 auto;
+    margin-top: 2px;
+  }
+
+  .alert-item > div {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
+  .alert-item > strong {
+    flex: 1 1 100%;
+    min-width: 0;
+    line-height: 1.45;
+  }
+
+  .alert-item > span,
+  .alert-item > small {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .sc-regime {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .sc-regime-stats,
+  .sc-regime-note,
+  .sc-meta {
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .sc-scan-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   /* ── LadderView & Relay Panels ── */
@@ -1273,6 +1391,10 @@ a,
   .tab-view-stats {
     flex-wrap: wrap;
   }
+
+  .sc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ============================================================================
@@ -1317,12 +1439,14 @@ a,
 }
 
 /* ============================================================================
-   Landscape Phones (Short viewport height <= 480px)
+   Landscape Phones (Short viewport height <= 500px, width <= 1024px)
+   Covers iPhone SE (667x375), iPhone 14/15/16 (844x390 / 852x393),
+   iPhone Pro Max (932x430), and Android landscape (800x360 / 915x412).
    ============================================================================ */
-@media (max-width: 820px) and (max-height: 480px) and (orientation: landscape) {
+@media (max-height: 500px) and (max-width: 1024px) and (orientation: landscape) {
   :root {
     --mobile-header-height: 44px;
-    --mobile-tabbar-height: 48px;
+    --mobile-tabbar-height: 50px;
   }
 
   .mobile-tab-item {
@@ -1331,11 +1455,24 @@ a,
     min-height: 40px;
   }
 
+  .agent-view-header {
+    display: none;
+  }
+
   .mobile-sheet {
     max-height: 92dvh;
   }
 
   .mobile-sheet-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .metric-grid,
+  .dt-summary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .theme-rank {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
