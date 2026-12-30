@@ -422,6 +422,8 @@ h3 {
 
 /* Market Hero Intro — Elevated Spatial Spotlight */
 .market-intro {
+  overflow: visible;
+  z-index: 20;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background:
@@ -433,6 +435,21 @@ h3 {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     var(--shadow);
+}
+
+.market-intro::after {
+  display: none;
+}
+
+.dashboard-content-grid > .panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-content-grid .chart-shell {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 278px;
 }
 
 .market-intro-copy h2 {
@@ -711,6 +728,13 @@ h3 {
   border-radius: 18px;
 }
 
+@media (min-width: 821px) {
+  .market-intro .date-picker-popup {
+    left: auto;
+    right: 0;
+  }
+}
+
 .date-picker-day {
   border-radius: 10px;
 }
@@ -874,6 +898,549 @@ h3 {
 }
 
 /* ============================================================================
+   Theme Toggle Controls (Desktop Sidebar + Topbar)
+   ============================================================================ */
+.brand-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.brand-copy strong,
+.brand-copy p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-theme-btn {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-soft);
+  box-shadow: var(--specular-top);
+  color: var(--muted);
+  transition:
+    background 0.18s var(--spring-ease),
+    color 0.18s ease,
+    border-color 0.18s ease,
+    transform 0.14s var(--spring-ease);
+}
+
+.sidebar-theme-btn:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.sidebar-theme-btn:active {
+  transform: scale(0.93);
+}
+
+.theme-toggle-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: var(--ink);
+}
+
+/* ============================================================================
+   Apple Liquid Glass — Daylight Light Mode (`html[data-theme='light']`)
+   Cool alabaster pearl canvas + frosted luminous white glass + high-contrast
+   obsidian ink + daytime-calibrated A-share semantic red/green/blue palette.
+   ============================================================================ */
+html[data-theme='light'] {
+  color: #0f172a;
+  background: #edf2fa;
+  color-scheme: light;
+
+  --bg: #edf2fa;
+  --surface: rgba(255, 255, 255, 0.86);
+  --surface-glass: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(246, 250, 255, 0.72) 52%,
+    rgba(237, 243, 252, 0.78) 100%
+  );
+  --surface-glass-elevated: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(247, 251, 255, 0.86) 50%,
+    rgba(239, 245, 254, 0.9) 100%
+  );
+  --surface-soft: rgba(15, 23, 42, 0.045);
+
+  --ink: #0f172a;
+  --muted: #52627a;
+
+  --line: rgba(15, 23, 42, 0.095);
+  --line-strong: rgba(15, 23, 42, 0.165);
+  --specular-top:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.7);
+  --specular-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 0 0 0.5px rgba(10, 108, 255, 0.22);
+
+  /* Daylight Apple Blue & Ocean Cyan */
+  --blue: #0a6cff;
+  --blue-rgb: 10, 108, 255;
+  --blue-soft: rgba(10, 108, 255, 0.11);
+  --blue-hover: #0058e6;
+  --blue-active: #0049c6;
+  --blue-bright: #0058e6;
+
+  --cyan: #0284c7;
+  --cyan-rgb: 2, 132, 199;
+  --cyan-soft: rgba(2, 132, 199, 0.11);
+
+  /* Daytime-calibrated A-share semantic palette (WCAG AA on light glass) */
+  --red: #dc2638;
+  --red-rgb: 220, 38, 56;
+  --red-soft: rgba(220, 38, 56, 0.11);
+  --green: #0d9448;
+  --green-rgb: 13, 148, 72;
+  --green-soft: rgba(13, 148, 72, 0.11);
+  --orange: #b45309;
+  --orange-soft: rgba(180, 83, 9, 0.11);
+
+  --temp-cold: #0a6cff;
+  --temp-cool: #0284c7;
+  --temp-warm: #b45309;
+  --temp-hot: #dc2638;
+  --temp-overheated: #db2777;
+
+  --shadow:
+    0 10px 30px -10px rgba(15, 32, 68, 0.12),
+    0 2px 8px -2px rgba(15, 32, 68, 0.06);
+  --shadow-lg:
+    0 24px 60px -16px rgba(15, 32, 68, 0.22),
+    0 6px 18px -4px rgba(15, 32, 68, 0.1);
+  --glow-blue:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 1px rgba(10, 108, 255, 0.36),
+    0 10px 26px -10px rgba(10, 108, 255, 0.24);
+  --gradient-blue: linear-gradient(140deg, #2b86ff 0%, #0a6cff 55%, #0ea5e9 100%);
+  --tab-bar-accent: #0a6cff;
+}
+
+/* Layer 0 — Daylight Spatial Atmospheric Canvas */
+html[data-theme='light'] .app-shell {
+  background:
+    radial-gradient(920px 620px at 6% -6%, rgba(56, 139, 255, 0.17), transparent 62%),
+    radial-gradient(760px 560px at 94% 10%, rgba(34, 201, 224, 0.14), transparent 60%),
+    radial-gradient(880px 620px at 78% 104%, rgba(99, 128, 255, 0.12), transparent 62%),
+    radial-gradient(640px 440px at 18% 96%, rgba(255, 179, 86, 0.11), transparent 60%),
+    linear-gradient(180deg, #f4f7fc 0%, #edf2fa 54%, #e7eef8 100%);
+}
+
+html[data-theme='light'] .eyebrow {
+  color: #0a6cff;
+}
+
+/* Light Sidebar Rail */
+html[data-theme='light'] .sidebar {
+  border-right: 1px solid rgba(15, 23, 42, 0.09);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(244, 248, 255, 0.72) 50%,
+    rgba(236, 242, 252, 0.78) 100%
+  );
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.85),
+    12px 0 36px -22px rgba(15, 32, 68, 0.16);
+}
+
+html[data-theme='light'] .sidebar-theme-btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.78);
+  color: #334155;
+}
+
+html[data-theme='light'] .sidebar-theme-btn:hover {
+  color: #0f172a;
+  background: #ffffff;
+  border-color: rgba(10, 108, 255, 0.32);
+}
+
+html[data-theme='light'] .nav-section-label {
+  color: #64748b;
+}
+
+html[data-theme='light'] .nav-item {
+  color: #475569;
+}
+
+html[data-theme='light'] .nav-item:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.055);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+html[data-theme='light'] .nav-item.active {
+  color: #0a6cff;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(232, 242, 255, 0.88) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 0 0 1px rgba(10, 108, 255, 0.22),
+    0 6px 18px -8px rgba(10, 108, 255, 0.28);
+}
+
+html[data-theme='light'] .nav-item.active svg {
+  color: #0a6cff;
+}
+
+html[data-theme='light'] .sidebar-card {
+  border-color: rgba(15, 23, 42, 0.09);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.88), rgba(241, 246, 254, 0.74));
+}
+
+/* Light Segmented Controls & WebGL2 GlassLens Tracks */
+html[data-theme='light'] .segmented.lg-segmented,
+html[data-theme='light'] .seg-group {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(255, 255, 255, 0.66);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 4px 16px -6px rgba(15, 32, 68, 0.12);
+}
+
+html[data-theme='light'] .segmented.lg-segmented button,
+html[data-theme='light'] .seg-btn {
+  color: #475569;
+}
+
+html[data-theme='light'] .segmented.lg-segmented button:hover,
+html[data-theme='light'] .seg-btn:hover {
+  color: #0f172a;
+}
+
+html[data-theme='light'] .segmented.lg-segmented button.active,
+html[data-theme='light'] .seg-btn.active {
+  color: #0f172a;
+}
+
+html[data-theme='light'] .seg-btn.active:not(.lg-seg-btn) {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f6ff 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 2px 8px -2px rgba(15, 32, 68, 0.14);
+}
+
+html[data-theme='light'] .lg-lens-highlight {
+  background: linear-gradient(180deg, #ffffff 0%, #eef5ff 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 2px 10px -2px rgba(15, 32, 68, 0.16);
+}
+
+/* Light Buttons, Chips & Inputs */
+html[data-theme='light'] .theme-toggle-btn,
+html[data-theme='light'] .date-picker-btn,
+html[data-theme='light'] .date-picker-refresh,
+html[data-theme='light'] .icon-button {
+  border-color: rgba(15, 23, 42, 0.13);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 4px 12px -4px rgba(15, 32, 68, 0.1);
+  color: #0f172a;
+}
+
+html[data-theme='light'] .theme-toggle-btn:hover,
+html[data-theme='light'] .date-picker-btn:hover,
+html[data-theme='light'] .date-picker-refresh:hover,
+html[data-theme='light'] .icon-button:hover {
+  border-color: rgba(10, 108, 255, 0.34);
+  background: rgba(255, 255, 255, 0.95);
+}
+
+html[data-theme='light'] .filter-chip {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(255, 255, 255, 0.72);
+  color: #334155;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+html[data-theme='light'] .filter-chip:hover {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+}
+
+html[data-theme='light'] .filter-chip.active {
+  color: #ffffff;
+  border-color: rgba(10, 108, 255, 0.5);
+  background: var(--gradient-blue);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 4px 14px -4px rgba(10, 108, 255, 0.38);
+}
+
+html[data-theme='light'] .search-box,
+html[data-theme='light'] .review-form-grid textarea,
+html[data-theme='light'] .hr-field input,
+html[data-theme='light'] .ai-chat-input input {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.86);
+  color: #0f172a;
+  box-shadow:
+    inset 0 1px 3px rgba(15, 23, 42, 0.06),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme='light'] .search-box:focus-within,
+html[data-theme='light'] .review-form-grid textarea:focus,
+html[data-theme='light'] .hr-field input:focus,
+html[data-theme='light'] .ai-chat-input input:focus {
+  border-color: rgba(10, 108, 255, 0.55);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(10, 108, 255, 0.15);
+}
+
+/* Light Market Hero, Banners, Secondary Intros & Hardcoded Dark Panels */
+html[data-theme='light'] .market-intro {
+  border-color: rgba(10, 108, 255, 0.18);
+  background:
+    radial-gradient(560px 260px at 0% 0%, rgba(56, 139, 255, 0.16), transparent 72%),
+    radial-gradient(460px 240px at 100% 100%, rgba(34, 201, 224, 0.13), transparent 72%),
+    var(--surface-glass-elevated);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    var(--shadow);
+}
+
+html[data-theme='light'] .market-kicker {
+  color: #0284c7;
+}
+
+html[data-theme='light'] .market-intro-copy > p:last-child {
+  color: #475569;
+}
+
+html[data-theme='light'] .market-live-pill {
+  border-color: rgba(10, 108, 255, 0.28);
+  background: linear-gradient(180deg, rgba(10, 108, 255, 0.14), rgba(2, 132, 199, 0.12));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #0369a1;
+}
+
+html[data-theme='light'] .market-live-dot {
+  background: #0a6cff;
+  box-shadow: 0 0 8px rgba(10, 108, 255, 0.55);
+}
+
+html[data-theme='light'] .market-orientation-card,
+html[data-theme='light'] .market-section > .macro-banner,
+html[data-theme='light'] .market-section > .ashare-banner,
+html[data-theme='light'] .intel-tab-bar,
+html[data-theme='light'] .tab-view-intro,
+html[data-theme='light'] .tab-empty-state,
+html[data-theme='light'] .moneyflow-view .dt-filter,
+html[data-theme='light'] .strategy-placeholder {
+  border-color: var(--line);
+  background: var(--surface-glass);
+  box-shadow:
+    var(--specular-top),
+    var(--shadow);
+}
+
+html[data-theme='light'] .market-orientation-card--accent {
+  border-color: rgba(10, 108, 255, 0.22);
+  background:
+    radial-gradient(320px 180px at 0% 0%, rgba(10, 108, 255, 0.11), transparent 76%),
+    var(--surface-glass-elevated);
+}
+
+html[data-theme='light'] .market-orientation-icon {
+  background: rgba(10, 108, 255, 0.1);
+  color: #0a6cff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme='light'] .macro-item,
+html[data-theme='light'] .ashare-index,
+html[data-theme='light'] .ashare-score,
+html[data-theme='light'] .quant-metric,
+html[data-theme='light'] .review-meta-strip span,
+html[data-theme='light'] .tab-view-stats span {
+  border-color: rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.68);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+html[data-theme='light'] .macro-item:hover,
+html[data-theme='light'] .ashare-index:hover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(10, 108, 255, 0.24);
+}
+
+html[data-theme='light'] .theme-card.active {
+  border-color: rgba(10, 108, 255, 0.44);
+  background:
+    radial-gradient(280px 140px at 0% 0%, rgba(10, 108, 255, 0.12), transparent 78%),
+    var(--surface-glass-elevated);
+}
+
+html[data-theme='light'] .hotlist-header,
+html[data-theme='light'] .hotlist-panel-title,
+html[data-theme='light'] .table-head {
+  background: rgba(15, 23, 42, 0.038);
+}
+
+html[data-theme='light'] .hotlist-row:hover {
+  background: rgba(10, 108, 255, 0.045);
+}
+
+/* Light Ladder, Relay & Strategy Research Surfaces */
+html[data-theme='light'] .ladder-lanes,
+html[data-theme='light'] .ladder-candidates,
+html[data-theme='light'] .ladder-first-board-scan,
+html[data-theme='light'] .ladder-auction-context,
+html[data-theme='light'] .ladder-outcome,
+html[data-theme='light'] .ladder-auction-briefs,
+html[data-theme='light'] .ladder-role-map,
+html[data-theme='light'] .ladder-risk-radar,
+html[data-theme='light'] .ladder-high-board-risk,
+html[data-theme='light'] .ladder-market-gate,
+html[data-theme='light'] .ladder-sentiment-quant,
+html[data-theme='light'] .ladder-capital-seesaw,
+html[data-theme='light'] .ladder-seesaw-lane,
+html[data-theme='light'] .ladder-sentiment-metric,
+html[data-theme='light'] .ladder-brief-item,
+html[data-theme='light'] .ladder-overnight-card,
+html[data-theme='light'] .ladder-relay-card,
+html[data-theme='light'] .ladder-relay-feedback {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: var(--line);
+}
+
+html[data-theme='light'] .ladder-first-board-scan {
+  border-top-color: var(--green);
+}
+
+html[data-theme='light'] .tr-detail-row td {
+  background: rgba(15, 23, 42, 0.035);
+}
+
+html[data-theme='light'] .ladder-stock {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme='light'] .ladder-stock:hover {
+  background: #ffffff;
+  border-color: var(--line-strong);
+}
+
+html[data-theme='light'] .rt-labels button,
+html[data-theme='light'] .rt-labels span {
+  color: #334155;
+}
+
+html[data-theme='light'] .relay-history-row button,
+html[data-theme='light'] .relay-history-row select {
+  color-scheme: light;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme='light'] .intel-report-oneliner,
+html[data-theme='light'] .intel-report-list {
+  color: var(--ink);
+}
+
+/* Light Floating Overlays (Popovers, Drawers & Modals) */
+html[data-theme='light'] .date-picker-popup,
+html[data-theme='light'] .ladder-drawer,
+html[data-theme='light'] .hr-editor {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(245, 249, 255, 0.92) 55%,
+    rgba(238, 244, 253, 0.95) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    var(--shadow-lg);
+}
+
+html[data-theme='light'] .ladder-drawer-backdrop,
+html[data-theme='light'] .hr-editor-overlay {
+  background: rgba(15, 23, 42, 0.28);
+}
+
+/* Light Agent Chat & Holdings */
+html[data-theme='light'] .agent-view-header {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(244, 248, 255, 0.78));
+  border-bottom-color: var(--line);
+}
+
+html[data-theme='light'] .agent-view-features .agent-feature {
+  border-color: var(--line);
+  color: #475569;
+  background: rgba(15, 23, 42, 0.04);
+}
+
+html[data-theme='light'] .agent-view .agent-tabs {
+  background: rgba(246, 250, 255, 0.78);
+  border-bottom-color: var(--line);
+}
+
+html[data-theme='light'] .agent-tab.lg-agent-tab {
+  color: #475569;
+}
+
+html[data-theme='light'] .agent-tab.lg-agent-tab:hover {
+  color: #0f172a;
+}
+
+html[data-theme='light'] .agent-tab.lg-agent-tab.agent-tab-active {
+  color: #0a6cff;
+  box-shadow: none;
+}
+
+html[data-theme='light'] .ai-chat-header {
+  background: rgba(255, 255, 255, 0.65);
+}
+
+html[data-theme='light'] .ai-msg-assistant .ai-msg-content {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #0f172a;
+}
+
+html[data-theme='light'] .ai-chat-input {
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.82), rgba(240, 246, 255, 0.94));
+  border-top-color: rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme='light'] .ai-quick-prompt {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.78);
+  color: #1e293b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+html[data-theme='light'] .ai-quick-prompt:hover {
+  border-color: rgba(10, 108, 255, 0.36);
+  background: rgba(10, 108, 255, 0.1);
+  color: #0a6cff;
+}
+
+/* ============================================================================
    Accessibility — Reduced Motion & Reduced Transparency Fallbacks
    ============================================================================ */
 @media (prefers-reduced-motion: reduce) {
@@ -904,5 +1471,23 @@ h3 {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: #101726 !important;
+  }
+
+  html[data-theme='light'] .panel,
+  html[data-theme='light'] .sidebar,
+  html[data-theme='light'] .macro-banner,
+  html[data-theme='light'] .ashare-banner,
+  html[data-theme='light'] .hk-banner,
+  html[data-theme='light'] .us-banner,
+  html[data-theme='light'] .hotlist-section,
+  html[data-theme='light'] .data-table,
+  html[data-theme='light'] .market-intro,
+  html[data-theme='light'] .date-picker-popup,
+  html[data-theme='light'] .ladder-drawer,
+  html[data-theme='light'] .hr-editor,
+  html[data-theme='light'] .mobile-header,
+  html[data-theme='light'] .mobile-tabbar,
+  html[data-theme='light'] .mobile-sheet {
+    background: #f8fafc !important;
   }
 }

@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react'
 import { NavLink } from 'react-router-dom'
-import { ChartLineUp, Globe, List, SquaresFour, X } from 'phosphor-react'
+import { ChartLineUp, Globe, List, Moon, SquaresFour, Sun, X } from 'phosphor-react'
 import { GlassLayer } from './liquid-glass'
+import type { ThemeMode } from '../hooks/useTheme'
 import type { Translation } from '../types'
 
 export interface MobileNavItem {
@@ -23,6 +24,8 @@ interface MobileHeaderProps {
   title: string
   language: 'zh' | 'en'
   onToggleLanguage: () => void
+  theme?: ThemeMode
+  onToggleTheme?: () => void
   navOpen: boolean
   onToggleNav: () => void
   t: Translation
@@ -32,10 +35,21 @@ export function MobileHeader({
   title,
   language,
   onToggleLanguage,
+  theme = 'dark',
+  onToggleTheme,
   navOpen,
   onToggleNav,
   t,
 }: MobileHeaderProps) {
+  const themeLabel =
+    theme === 'dark'
+      ? language === 'zh'
+        ? '切换浅色模式'
+        : 'Switch to light mode'
+      : language === 'zh'
+        ? '切换深色模式'
+        : 'Switch to dark mode'
+
   return (
     <header className="mobile-header">
       <div className="mobile-header-left">
@@ -46,6 +60,22 @@ export function MobileHeader({
       </div>
 
       <div className="mobile-header-actions">
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="mobile-header-btn mobile-theme-btn"
+            onClick={onToggleTheme}
+            aria-label={themeLabel}
+            aria-pressed={theme === 'light'}
+            title={themeLabel}
+          >
+            {theme === 'dark' ? (
+              <Sun size={16} aria-hidden={true} />
+            ) : (
+              <Moon size={16} aria-hidden={true} />
+            )}
+          </button>
+        )}
         <button
           type="button"
           className="mobile-header-btn mobile-lang-btn"
