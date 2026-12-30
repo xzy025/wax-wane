@@ -356,7 +356,33 @@ h3 {
 .lg-segmented-text {
   position: relative;
   z-index: 20;
-  pointer-events: none;
+}
+
+.market-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 182, 255, 0.36);
+  background: linear-gradient(180deg, rgba(64, 156, 255, 0.28), rgba(37, 99, 235, 0.22));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 4px 12px -4px rgba(59, 142, 255, 0.45);
+  color: #e6f3ff;
+  font-size: 0.68rem;
+  font-weight: 760;
+  letter-spacing: 0.06em;
+  line-height: 1;
+}
+
+.market-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #38e8ff;
+  box-shadow: 0 0 8px rgba(56, 232, 255, 0.85);
 }
 
 /* ============================================================================

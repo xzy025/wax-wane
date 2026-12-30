@@ -2,8 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { ArrowClockwise, ArrowUp, ArrowDown, ChartBar } from 'phosphor-react'
 import { useMoneyFlow, useTradingDates, type LhbStock, type ResonanceStock, type Seat } from '../hooks/useMoneyFlow'
 import MarketDatePicker, { getLastTradingDay } from '../components/MarketDatePicker'
-import { GlassLens } from '../components/liquid-glass'
+import { GlassLayer, GlassLens } from '../components/liquid-glass'
 import type { Translation } from '../types'
+
+const TRACK_OPTICS = { pointerLight: false }
 
 interface MoneyFlowViewProps {
   t: Translation
@@ -103,6 +105,7 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
 
       <div className="dt-segs">
         <div className="seg-group lg-seg-group" role="radiogroup" aria-label={m.periodLabel} data-glass-host="">
+          <GlassLayer surface="hybrid" swell={false} pull={false} optics={TRACK_OPTICS} />
           <GlassLens value={String(period)} />
           {([1, 3, 5] as Period[]).map((p) => (
             <button
@@ -133,6 +136,7 @@ export default function MoneyFlowView({ t }: MoneyFlowViewProps) {
       {/* 筛选：净流入/净流出 + 概念 */}
       <div className="dt-filter">
         <div className="seg-group lg-seg-group" role="radiogroup" aria-label={m.filter.all} data-glass-host="">
+          <GlassLayer surface="hybrid" swell={false} pull={false} optics={TRACK_OPTICS} />
           <GlassLens value={flow} />
           {(['all', 'inflow', 'outflow'] as FlowFilter[]).map((f) => (
             <button
