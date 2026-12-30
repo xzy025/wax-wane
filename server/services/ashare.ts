@@ -24,6 +24,7 @@ import {
 import { buildPointInTimeEvidence, type PointInTimeEvidence } from '../market-data/pointInTime'
 import { getMarketCenterMode } from '../market-data/collection/mode'
 import { readLatestAShare } from '../market-data/collection/reader'
+import { gateAShareForConsumers } from '../market-data/collection/strategyGate'
 import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 // hq.sinajs.cn responds in GBK; decoding it as UTF-8 turns stock names into mojibake.
@@ -1794,7 +1795,7 @@ export async function collectAShareDataFresh(options?: { signal?: AbortSignal })
 export async function fetchAShareData(): Promise<AShareData> {
   const mode = getMarketCenterMode()
   if (mode === 'local') {
-    return readLatestAShare({ allowEmpty: true }).data
+    return gateAShareForConsumers(readLatestAShare({ allowEmpty: true }))
   }
   const data = await ashareCache.get()
   if (mode === 'shadow') {

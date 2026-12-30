@@ -62,9 +62,21 @@ describe('ashare/hotlist local wiring', () => {
   })
 
   it('fetchAShareData/fetchHotList read disk in local mode and refresh does not collect', async () => {
-    const receivedAt = '2026-12-30T06:00:00.000Z'
-    publishAShareSnapshot(ashare(receivedAt), Date.parse(receivedAt))
-    publishHotListSnapshot(hot(receivedAt), Date.parse(receivedAt))
+    const nowMs = Date.now()
+    const receivedAt = new Date(nowMs).toISOString()
+    const { todayShanghai } = await import('../../lib/time')
+    const tradeDate = todayShanghai(nowMs)
+    const a = ashare(receivedAt)
+    const h = hot(receivedAt)
+    // Keep component asOf aligned with the live trade date so consumer gates do not scrub diagnostics.
+    for (const key of Object.keys(a.quality) as Array<keyof typeof a.quality>) {
+      a.quality[key] = { ...a.quality[key], asOf: tradeDate, receivedAt }
+    }
+    for (const key of Object.keys(h.sourceStatus) as Array<keyof typeof h.sourceStatus>) {
+      h.sourceStatus[key] = { ...h.sourceStatus[key], asOf: tradeDate, receivedAt }
+    }
+    publishAShareSnapshot(a, { publishMs: nowMs, collectionStartedMs: nowMs, tradeDate, phase: 'settlement' })
+    publishHotListSnapshot(h, { publishMs: nowMs, collectionStartedMs: nowMs, tradeDate, phase: 'settlement' })
 
     const ashareMod = await import('../../services/ashare')
     const hotMod = await import('../../services/hotlist')

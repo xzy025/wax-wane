@@ -23,6 +23,7 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
     const latest = detailed?.snapshot ?? null
     const freshness = latest ? evaluateSnapshotFreshness(latest, nowMs) : null
     const source = health.readSource(dataset)
+    const transportMonitored = record.transportMonitored === true
     return {
       dataset,
       health: {
@@ -35,16 +36,21 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
         queueDepth: record.queueDepth,
         lastErrorClass: record.lastErrorClass,
         statsStartedAt: record.statsStartedAt,
+        // Logical batches vs actual network sends.
+        batches: record.requests,
         requests: record.requests,
-        sent: record.sent,
-        retries: record.retries,
+        sent: transportMonitored ? record.sent : 'unmonitored',
+        retries: transportMonitored ? record.retries : 'unmonitored',
+        networkRequested: transportMonitored ? (record.networkRequested ?? 0) : 'unmonitored',
+        transportMonitored,
         errors: record.errors,
       },
       source: {
-        monitored: source.monitored,
+        monitored: source.monitored === true,
         requests: source.requests,
-        sent: source.sent,
-        retries: source.retries,
+        sent: source.monitored ? source.sent : 'unmonitored',
+        retries: source.monitored ? source.retries : 'unmonitored',
+        networkRequested: source.monitored ? (source.networkRequested ?? 0) : 'unmonitored',
         errors: source.errors,
         lastDurationMs: source.lastDurationMs,
         statsStartedAt: source.statsStartedAt,
@@ -89,6 +95,7 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
     datasets,
     notes: [
       'This endpoint is read-only and never triggers upstream collection.',
+      'requests/batches count logical collection attempts; sent/retries come from the HTTP transport layer.',
       'Source counters that cannot be measured are reported as unmonitored.',
       'Expired or wrong-day snapshots are demoted from full and rejected for strategy input.',
     ],
@@ -103,3 +110,4 @@ export function attachSchedulerStatus(
   report.scheduler.marketCenterJob = coordinator.jobs.marketCenter ?? null
   return report
 }
+

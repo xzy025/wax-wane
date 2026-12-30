@@ -65,10 +65,16 @@ export interface DatasetHealthRecord {
   lastErrorClass: string | null
   lastSuccessSnapshotId: string | null
   statsStartedAt: string
+  /** Logical collection batches (scheduler/manual attempts). */
   requests: number
+  /** Actual upstream HTTP sends observed at the transport layer. */
   sent: number
   retries: number
   errors: number
+  /** Actual upstream HTTP request attempts observed at the transport layer. */
+  networkRequested?: number
+  /** False when transport counters could not be observed. */
+  transportMonitored?: boolean
 }
 
 export interface SourceHealthRecord {
@@ -80,4 +86,7 @@ export interface SourceHealthRecord {
   lastDurationMs: number | null
   statsStartedAt: string
   monitored: boolean
+  networkRequested?: number
+  transportMonitored?: boolean
 }
+

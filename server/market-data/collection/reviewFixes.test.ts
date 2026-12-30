@@ -239,10 +239,10 @@ describe('MD-001 review fixes', () => {
     })
     const after = health.readDataset('ashare')
     expect(after.requests).toBe(1)
-    expect(after.sent).toBeGreaterThanOrEqual(1)
+    expect(after.sent).toBe(0)
+    expect(after.retries).toBe(0)
     expect(after.errors).toBe(0)
     const source = health.readSource('ashare')
-    expect(source.monitored).toBe(true)
     expect(source.lastDurationMs).not.toBeNull()
   })
 

@@ -13,6 +13,7 @@ import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
 import { getMarketCenterMode } from '../market-data/collection/mode'
 import { readLatestHotList } from '../market-data/collection/reader'
+import { gateHotListForConsumers } from '../market-data/collection/strategyGate'
 import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 export interface HotStock {
@@ -204,7 +205,7 @@ export async function collectHotListDataFresh(options?: { signal?: AbortSignal }
 export async function fetchHotList(): Promise<HotListData> {
   const mode = getMarketCenterMode()
   if (mode === 'local') {
-    return readLatestHotList({ allowEmpty: true }).data
+    return gateHotListForConsumers(readLatestHotList({ allowEmpty: true }))
   }
   const data = await hotListCache.get()
   if (mode === 'shadow') {

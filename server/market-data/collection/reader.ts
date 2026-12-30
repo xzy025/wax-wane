@@ -1,7 +1,7 @@
 import { unavailableComponent, type DataComponentQuality } from '../dataQuality'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
-import { evaluateSnapshotFreshness, markComponentsStale } from './freshness'
+import { demoteQualityToStale, evaluateSnapshotFreshness, markComponentsStale } from './freshness'
 import { getMarketCenterStore } from './store'
 import type { MarketCenterSnapshot } from './types'
 
@@ -69,14 +69,37 @@ function applyAShareFreshness(
   opts: { recoveredFromCorruption: boolean; nowMs?: number },
 ): MarketCenterRead<AShareData> {
   const decision = evaluateSnapshotFreshness(snapshot, opts.nowMs)
-  const stale = decision.demoteFromFull || opts.recoveredFromCorruption
   const reason = decision.reasons[0] ?? (opts.recoveredFromCorruption ? 'recovered from corrupt latest' : 'stale')
-  const data = stale
-    ? {
-        ...snapshot.payload,
-        quality: markComponentsStale(snapshot.payload.quality, reason),
+  const payload = snapshot.payload
+  let data = payload
+
+  if (opts.recoveredFromCorruption) {
+    // Corruption recovery is snapshot-wide.
+    data = {
+      ...payload,
+      quality: markComponentsStale(payload.quality, reason),
+    }
+  } else {
+    // Field-level: only demote components whose own asOf/tradeDate fails.
+    // A single expired strategy field must not demote unrelated fresh quotes.
+    const nextQuality = { ...payload.quality }
+    let touched = false
+    for (const key of Object.keys(nextQuality) as Array<keyof typeof nextQuality>) {
+      const q = nextQuality[key]
+      const fieldWrongDay = Boolean(q.asOf && q.asOf !== snapshot.tradeDate)
+      if (fieldWrongDay) {
+        nextQuality[key] = demoteQualityToStale(q, `field asOf ${q.asOf} != snapshot tradeDate ${snapshot.tradeDate}`)
+        touched = true
+      } else if (decision.expired && (key === 'volume' || key === 'indices')) {
+        // Time-sensitive quote fields follow snapshot TTL; strategy pools stay on their own asOf.
+        nextQuality[key] = demoteQualityToStale(q, reason)
+        touched = true
       }
-    : snapshot.payload
+    }
+    if (touched) data = { ...payload, quality: nextQuality }
+  }
+
+  const stale = decision.demoteFromFull || opts.recoveredFromCorruption
   return {
     data,
     snapshot,
@@ -95,14 +118,29 @@ function applyHotListFreshness(
   opts: { recoveredFromCorruption: boolean; nowMs?: number },
 ): MarketCenterRead<HotListData> {
   const decision = evaluateSnapshotFreshness(snapshot, opts.nowMs)
-  const stale = decision.demoteFromFull || opts.recoveredFromCorruption
   const reason = decision.reasons[0] ?? (opts.recoveredFromCorruption ? 'recovered from corrupt latest' : 'stale')
-  const data = stale
-    ? {
-        ...snapshot.payload,
-        sourceStatus: markComponentsStale(snapshot.payload.sourceStatus, reason),
+  const payload = snapshot.payload
+  let data = payload
+
+  if (opts.recoveredFromCorruption) {
+    data = {
+      ...payload,
+      sourceStatus: markComponentsStale(payload.sourceStatus, reason),
+    }
+  } else {
+    const nextStatus = { ...payload.sourceStatus }
+    let touched = false
+    for (const key of Object.keys(nextStatus) as Array<keyof typeof nextStatus>) {
+      const q = nextStatus[key]
+      if (q.asOf && q.asOf !== snapshot.tradeDate) {
+        nextStatus[key] = demoteQualityToStale(q, `field asOf ${q.asOf} != snapshot tradeDate ${snapshot.tradeDate}`)
+        touched = true
       }
-    : snapshot.payload
+    }
+    if (touched) data = { ...payload, sourceStatus: nextStatus }
+  }
+
+  const stale = decision.demoteFromFull || opts.recoveredFromCorruption
   return {
     data,
     snapshot,

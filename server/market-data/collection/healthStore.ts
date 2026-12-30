@@ -27,6 +27,8 @@ function defaultDatasetHealth(dataset: MarketCenterDataset, nowIso: string): Dat
     sent: 0,
     retries: 0,
     errors: 0,
+    networkRequested: 0,
+    transportMonitored: false,
   }
 }
 
@@ -135,19 +137,26 @@ export class MarketCenterHealthStore {
     durationMs: number
     at?: string
     failureKind?: FailureKind
+    networkRequested?: number
+    transportMonitored?: boolean
   }): DatasetHealthRecord {
     const current = this.readDataset(input.dataset)
+    const monitored = input.transportMonitored === true
     const next: DatasetHealthRecord = {
       ...current,
-      sent: current.sent + Math.max(0, input.sent),
-      retries: current.retries + Math.max(0, input.retries),
+      sent: monitored ? current.sent + Math.max(0, input.sent) : current.sent,
+      retries: monitored ? current.retries + Math.max(0, input.retries) : current.retries,
+      networkRequested: (current.networkRequested ?? 0) + (monitored ? Math.max(0, input.networkRequested ?? 0) : 0),
+      transportMonitored: current.transportMonitored === true || monitored,
     }
     atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
     this.recordSourceMetrics({
       source: input.dataset,
       durationMs: input.durationMs,
-      sent: input.sent,
-      retries: input.retries,
+      sent: monitored ? input.sent : 0,
+      retries: monitored ? input.retries : 0,
+      networkRequested: monitored ? (input.networkRequested ?? 0) : 0,
+      transportMonitored: monitored,
       error: Boolean(input.failureKind && input.failureKind !== 'none'),
       failureKind: input.failureKind,
     })
@@ -159,16 +168,21 @@ export class MarketCenterHealthStore {
     durationMs: number
     sent?: number
     retries?: number
+    networkRequested?: number
+    transportMonitored?: boolean
     error?: boolean
     failureKind?: FailureKind
   }): SourceHealthRecord {
     const current = this.readSource(input.source)
+    const transportMonitored = current.transportMonitored === true || input.transportMonitored === true
     const next: SourceHealthRecord = {
       ...current,
-      monitored: true,
+      monitored: transportMonitored,
+      transportMonitored,
       requests: current.requests + 1,
       sent: current.sent + Math.max(0, input.sent ?? 0),
       retries: current.retries + Math.max(0, input.retries ?? 0),
+      networkRequested: (current.networkRequested ?? 0) + Math.max(0, input.networkRequested ?? 0),
       errors: current.errors + (input.error ? 1 : 0),
       lastDurationMs: input.durationMs,
     }
@@ -180,7 +194,9 @@ export class MarketCenterHealthStore {
       errors: next.errors,
       lastDurationMs: next.lastDurationMs,
       statsStartedAt: next.statsStartedAt,
-      monitored: true,
+      monitored: transportMonitored,
+      networkRequested: next.networkRequested,
+      transportMonitored,
     }
     ensureDir(safeJoin(this.root, 'health', 'sources'))
     atomicWrite(this.sourcePath(input.source), JSON.stringify(writable, null, 2))

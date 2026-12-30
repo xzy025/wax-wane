@@ -1,14 +1,17 @@
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { ensureDir, safeJoin } from './paths'
 
 export interface LockHandle {
   release(): void
   recoveredStaleLock?: boolean
+  runId: string
 }
 
 interface LockPayload {
   owner: string
   pid: number
+  runId: string
   createdAt: string
   dataset: string
   tradeDate: string
@@ -24,6 +27,7 @@ export interface LockRecoveryEvent {
   scope: string
   previousOwner: string
   previousPid: number
+  previousRunId?: string
   reason: string
 }
 
@@ -40,7 +44,6 @@ function pidAlive(pid: number): boolean {
     return true
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
-    // EPERM means the process exists but we cannot signal it.
     if (code === 'EPERM') return true
     return false
   }
@@ -48,8 +51,8 @@ function pidAlive(pid: number): boolean {
 
 /**
  * Exclusive lock for one dataset/tradeDate/phase/scope writer.
- * Stale locks from dead PIDs are cleared only when the owner is proven dead
- * (or the lock is ours). Never steals a fresh lock from a living writer.
+ * Each acquire gets a unique runId. A live lock from the same pid/owner is never
+ * deleted unconditionally — only expired locks whose owner pid is dead may be recovered.
  */
 export function tryAcquireDatasetLock(input: {
   root: string
@@ -59,14 +62,17 @@ export function tryAcquireDatasetLock(input: {
   scope: string
   owner: string
   staleMs?: number
+  runId?: string
 }): LockHandle | null {
   const dir = safeJoin(input.root, input.dataset, '.locks')
   ensureDir(dir)
   const lockPath = safeJoin(dir, `${input.tradeDate}_${input.phase}_${input.scope}.lock`)
   const recoveryPath = safeJoin(dir, 'recovery.jsonl')
+  const runId = input.runId ?? randomUUID()
   const payload: LockPayload = {
     owner: input.owner,
     pid: process.pid,
+    runId,
     createdAt: new Date().toISOString(),
     dataset: input.dataset,
     tradeDate: input.tradeDate,
@@ -88,14 +94,19 @@ export function tryAcquireDatasetLock(input: {
     fs.writeFileSync(fd, JSON.stringify(payload, null, 2))
     fs.closeSync(fd)
     return {
+      runId,
       release() {
         try {
           const current = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockPayload
-          if (current.owner === input.owner && current.pid === process.pid) {
+          if (
+            current.owner === input.owner
+            && current.pid === process.pid
+            && current.runId === runId
+          ) {
             fs.unlinkSync(lockPath)
           }
         } catch {
-          // already gone
+          // already gone or not ours
         }
       },
     }
@@ -108,13 +119,7 @@ export function tryAcquireDatasetLock(input: {
       const staleMs = input.staleMs ?? 5 * 60_000
       const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockPayload
 
-      // Same owner/pid can re-enter after an interrupted in-process attempt.
-      if (existing.pid === process.pid && existing.owner === input.owner) {
-        fs.unlinkSync(lockPath)
-        return tryAcquireDatasetLock(input)
-      }
-
-      // Only recover when the lock is old AND the owner process is proven dead.
+      // Never delete a live same-pid/same-owner lock just to re-enter.
       if (age >= staleMs && !pidAlive(existing.pid)) {
         writeRecovery({
           at: new Date().toISOString(),
@@ -124,15 +129,15 @@ export function tryAcquireDatasetLock(input: {
           scope: input.scope,
           previousOwner: existing.owner,
           previousPid: existing.pid,
+          previousRunId: existing.runId,
           reason: `stale lock age=${age}ms owner pid ${existing.pid} not alive`,
         })
         fs.unlinkSync(lockPath)
-        const handle = tryAcquireDatasetLock(input)
+        const handle = tryAcquireDatasetLock({ ...input, runId })
         if (handle) handle.recoveredStaleLock = true
         return handle
       }
 
-      // Fresh lock or living owner: do not steal.
       return null
     } catch {
       return null

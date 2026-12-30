@@ -7,60 +7,85 @@ import { applyAShareFieldFallback, applyHotListFieldFallback } from './fieldFall
 import { computeExpiresAt } from './freshness'
 import { sha256Json } from './hash'
 import { getMarketCenterHealthStore } from './healthStore'
-import { marketCenterPhaseAt } from './phase'
+import { resolvePublishPhase } from './phaseResolve'
 import { getMarketCenterStore } from './store'
-import type { LatestPointer, MarketCenterDataset, MarketCenterSnapshot } from './types'
+import type { LatestPointer, MarketCenterDataset, MarketCenterPhase, MarketCenterSnapshot } from './types'
+
+export interface PublishOptions {
+  /** Actual publish instant. */
+  publishMs?: number
+  /** When the collection attempt started (drives phase/tradeDate). */
+  collectionStartedMs?: number
+  phase?: MarketCenterPhase
+  tradeDate?: string
+  scope?: string
+}
+
+function normalizePublishOptions(nowMsOrOpts?: number | PublishOptions): Required<Pick<PublishOptions, 'publishMs' | 'collectionStartedMs'>> & PublishOptions {
+  if (typeof nowMsOrOpts === 'number' || nowMsOrOpts == null) {
+    const publishMs = nowMsOrOpts ?? Date.now()
+    return { publishMs, collectionStartedMs: publishMs }
+  }
+  const publishMs = nowMsOrOpts.publishMs ?? Date.now()
+  const collectionStartedMs = nowMsOrOpts.collectionStartedMs ?? publishMs
+  return { ...nowMsOrOpts, publishMs, collectionStartedMs }
+}
 
 function buildSnapshot<T>(input: {
   dataset: MarketCenterDataset
   payload: T
   components: MarketCenterSnapshot['components']
   source: string
-  tradeDate?: string
-  phase?: MarketCenterSnapshot['phase']
+  tradeDate: string
+  phase: MarketCenterPhase
   scope?: string
-  nowMs?: number
+  publishMs: number
   previousFirstSeenAt?: string | null
 }): MarketCenterSnapshot<T> {
-  const nowMs = input.nowMs ?? Date.now()
-  // publishedAt must be the actual publish instant passed in by the collector.
-  const publishedAt = new Date(nowMs).toISOString()
+  const publishedAt = new Date(input.publishMs).toISOString()
   const receivedAt = earliestReceivedAt(input.components, publishedAt)
   const firstSeenAt = input.previousFirstSeenAt && input.previousFirstSeenAt <= receivedAt
     ? input.previousFirstSeenAt
     : receivedAt
-  const tradeDate = input.tradeDate ?? todayShanghai(nowMs)
-  const phase = input.phase ?? marketCenterPhaseAt(nowMs)
   return {
     schemaVersion: 1,
     dataset: input.dataset,
     snapshotId: randomUUID(),
-    tradeDate,
-    phase,
+    tradeDate: input.tradeDate,
+    phase: input.phase,
     scope: input.scope ?? 'default',
     source: input.source,
     providerAt: latestProviderAt(input.components),
     receivedAt,
     firstSeenAt,
     publishedAt,
-    expiresAt: computeExpiresAt({ tradeDate, phase, receivedAt, nowMs }),
+    expiresAt: computeExpiresAt({ tradeDate: input.tradeDate, phase: input.phase, receivedAt, nowMs: input.publishMs }),
     payloadHash: sha256Json(input.payload),
     components: input.components,
     payload: input.payload,
   }
 }
 
-export function publishAShareSnapshot(data: AShareData, nowMs = Date.now()): LatestPointer {
+export function publishAShareSnapshot(data: AShareData, nowMsOrOpts?: number | PublishOptions): LatestPointer {
+  const opts = normalizePublishOptions(nowMsOrOpts)
+  const tradeDate = opts.tradeDate ?? todayShanghai(opts.collectionStartedMs)
+  const phase = opts.phase ?? resolvePublishPhase({
+    collectionStartedMs: opts.collectionStartedMs,
+    publishMs: opts.publishMs,
+  })
   const store = getMarketCenterStore()
   const previous = store.readLatest<AShareData>('ashare')
-  const merged = applyAShareFieldFallback(data, previous?.payload)
+  const merged = applyAShareFieldFallback(data, previous?.payload, { tradeDate })
   const hash = sha256Json(merged)
   const snapshot = buildSnapshot({
     dataset: 'ashare',
     payload: merged,
     components: ashareComponents(merged),
     source: 'ashare-adapters',
-    nowMs,
+    tradeDate,
+    phase,
+    scope: opts.scope,
+    publishMs: opts.publishMs,
     previousFirstSeenAt: previous && previous.payloadHash === hash ? previous.firstSeenAt : null,
   })
   const pointer = store.publish(snapshot)
@@ -72,17 +97,26 @@ export function publishAShareSnapshot(data: AShareData, nowMs = Date.now()): Lat
   return pointer
 }
 
-export function publishHotListSnapshot(data: HotListData, nowMs = Date.now()): LatestPointer {
+export function publishHotListSnapshot(data: HotListData, nowMsOrOpts?: number | PublishOptions): LatestPointer {
+  const opts = normalizePublishOptions(nowMsOrOpts)
+  const tradeDate = opts.tradeDate ?? todayShanghai(opts.collectionStartedMs)
+  const phase = opts.phase ?? resolvePublishPhase({
+    collectionStartedMs: opts.collectionStartedMs,
+    publishMs: opts.publishMs,
+  })
   const store = getMarketCenterStore()
   const previous = store.readLatest<HotListData>('hotlist')
-  const merged = applyHotListFieldFallback(data, previous?.payload)
+  const merged = applyHotListFieldFallback(data, previous?.payload, { tradeDate })
   const hash = sha256Json(merged)
   const snapshot = buildSnapshot({
     dataset: 'hotlist',
     payload: merged,
     components: hotlistComponents(merged),
     source: 'hotlist-adapters',
-    nowMs,
+    tradeDate,
+    phase,
+    scope: opts.scope,
+    publishMs: opts.publishMs,
     previousFirstSeenAt: previous && previous.payloadHash === hash ? previous.firstSeenAt : null,
   })
   const pointer = store.publish(snapshot)
@@ -104,3 +138,4 @@ export function shadowPublishDataset(dataset: MarketCenterDataset, payload: unkn
     publishHotListSnapshot(payload as HotListData, nowMs)
   }
 }
+

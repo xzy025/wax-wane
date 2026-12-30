@@ -5,6 +5,7 @@ import { marketCenterPhaseAt } from './phase'
 import { publishAShareSnapshot, publishHotListSnapshot } from './publisher'
 import { resolveMarketCenterRoot } from './paths'
 import { runWithCollectionAbort } from './collectionAbort'
+import { readEmTransportTotals, transportDelta } from './transportMetrics'
 import { todayShanghai } from '../../lib/time'
 import type { FailureKind, MarketCenterDataset } from './types'
 
@@ -38,11 +39,6 @@ class CollectionTimeoutError extends Error {
   }
 }
 
-/**
- * Enforce an absolute deadline. The AbortSignal is delivered to nested network
- * requests via collection ALS + explicit signal args. Late resolutions after
- * abort are discarded and never published.
- */
 async function withCollectionDeadline<T>(
   ms: number,
   work: (signal: AbortSignal) => Promise<T>,
@@ -90,7 +86,6 @@ export async function collectMarketCenterDataset(
   if (mode === 'legacy') {
     return { ok: false, dataset, kind: 'cancelled', reason: 'collector idle in legacy mode', skipped: true }
   }
-  // shadow mode must NOT run a second network collect — only side-save from successful legacy reads.
   if (mode === 'shadow') {
     return { ok: false, dataset, kind: 'cancelled', reason: 'shadow mode forbids dedicated collector network path', skipped: true }
   }
@@ -116,9 +111,11 @@ export async function collectMarketCenterDataset(
     return { ok: false, dataset, kind: 'lock', reason: 'writer lock busy' }
   }
 
+  // Logical batch counter (distinct from actual network sends).
   health.recordAttempt(dataset, new Date(startedMs).toISOString())
   const deadlineMs = options?.deadlineMs ?? 45_000
   const metricsStarted = Date.now()
+  const transportBefore = readEmTransportTotals()
 
   try {
     if (dataset === 'ashare') {
@@ -127,15 +124,22 @@ export async function collectMarketCenterDataset(
         const { collectAShareDataFresh } = await import('../../services/ashare')
         return collectAShareDataFresh({ signal })
       })
-      // Publish time is the actual publish instant, not the tick start.
       const publishMs = Date.now()
-      const pointer = publishAShareSnapshot(data as never, publishMs)
+      const pointer = publishAShareSnapshot(data as never, {
+        publishMs,
+        collectionStartedMs: startedMs,
+        phase,
+        tradeDate,
+      })
+      const delta = transportDelta(transportBefore, readEmTransportTotals())
       health.recordRequestMetrics({
         dataset,
-        sent: 1,
-        retries: 0,
+        sent: delta.sent,
+        retries: delta.retries,
+        networkRequested: delta.requested,
         durationMs: Date.now() - metricsStarted,
         at: pointer.publishedAt,
+        transportMonitored: delta.monitored,
       })
       return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
     }
@@ -146,23 +150,41 @@ export async function collectMarketCenterDataset(
       return collectHotListDataFresh({ signal })
     })
     const publishMs = Date.now()
-    const pointer = publishHotListSnapshot(data as never, publishMs)
+    const pointer = publishHotListSnapshot(data as never, {
+      publishMs,
+      collectionStartedMs: startedMs,
+      phase,
+      tradeDate,
+    })
+    const delta = transportDelta(transportBefore, readEmTransportTotals())
     health.recordRequestMetrics({
       dataset,
-      sent: 1,
-      retries: 0,
+      sent: delta.sent,
+      retries: delta.retries,
+      networkRequested: delta.requested,
       durationMs: Date.now() - metricsStarted,
       at: pointer.publishedAt,
+      transportMonitored: delta.monitored,
     })
     return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
   } catch (err) {
     const classified = classifyError(err)
+    const delta = transportDelta(transportBefore, readEmTransportTotals())
     health.recordFailure({
       dataset,
       kind: classified.kind,
       errorClass: classified.errorClass,
       at: new Date().toISOString(),
       durationMs: Date.now() - metricsStarted,
+    })
+    health.recordRequestMetrics({
+      dataset,
+      sent: delta.sent,
+      retries: delta.retries,
+      networkRequested: delta.requested,
+      durationMs: Date.now() - metricsStarted,
+      transportMonitored: delta.monitored,
+      failureKind: classified.kind,
     })
     return {
       ok: false,
@@ -174,3 +196,4 @@ export async function collectMarketCenterDataset(
     lock.release()
   }
 }
+
