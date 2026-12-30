@@ -6,7 +6,6 @@ import HKBanner from '../components/HKBanner'
 import USBanner from '../components/USBanner'
 import HotListBanner from '../components/HotListBanner'
 import MarketDatePicker from '../components/MarketDatePicker'
-import { GlassBadge } from '../components/liquid-glass'
 import type { Translation } from '../types'
 
 interface MarketViewProps {
@@ -83,7 +82,10 @@ export default function MarketView({
         <div className="market-intro-copy">
           <p className="market-kicker">
             <span>{copy.kicker}</span>
-            <GlassBadge className="bg-sky-500 text-white">LIVE</GlassBadge>
+            <span className="market-live-pill">
+              <span className="market-live-dot" aria-hidden="true" />
+              <span>{copy.live}</span>
+            </span>
           </p>
           <h2>{copy.title}</h2>
           <p>{copy.description}</p>

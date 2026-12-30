@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { ChatCircleDots, Wallet } from 'phosphor-react'
 import { ChatPanel } from '../agent/components/ChatPanel'
 import { HoldingsReviewPanel } from '../agent/components/HoldingsReviewPanel'
-import { GlassLens } from '../components/liquid-glass'
+import { GlassLayer, GlassLens } from '../components/liquid-glass'
 import type { Translation } from '../types'
+
+const TRACK_OPTICS = { pointerLight: false }
 
 interface AgentViewProps {
   t: Translation
@@ -31,6 +33,7 @@ export default function AgentView({ t, language }: AgentViewProps) {
       </div>
 
       <div className="agent-tabs" role="tablist" data-glass-host="">
+        <GlassLayer surface="hybrid" swell={false} pull={false} optics={TRACK_OPTICS} />
         <GlassLens value={tab} />
         <button
           type="button"
