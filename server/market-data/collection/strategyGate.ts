@@ -2,17 +2,23 @@ import { todayShanghai } from '../../lib/time'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
 import { createComponentQuality, unavailableComponent } from '../dataQuality'
+import { evaluateFieldFreshness, labelHistoricalReference } from './freshness'
 import type { MarketCenterRead } from './reader'
-import { isValidStrategyMarketInput } from './reader'
 
 function fieldAsOfOk(asOf: string | null | undefined, tradeDate: string): boolean {
   return Boolean(asOf && asOf === tradeDate)
 }
 
+function historicalQuality(component: string, quality: NonNullable<AShareData['quality'][keyof AShareData['quality']]>, reason: string) {
+  return labelHistoricalReference({ ...quality, component }, reason)
+}
+
 /**
- * Business-consumer gate for local/shadow reads.
- * Rejects whole-snapshot strategy input when marked, and independently clears
- * cross-day or invalid strategy fields without demoting unrelated fresh quotes.
+ * Business-consumer gate for local reads.
+ * Cross-day strategy fields are cleared.
+ * Same-day stale strategy fields stay available as labeled historical reference,
+ * and are not valid strategy input.
+ * One stale field does not clear unrelated fresh quotes.
  */
 export function gateAShareForConsumers(
   read: MarketCenterRead<AShareData>,
@@ -21,21 +27,47 @@ export function gateAShareForConsumers(
   const today = todayShanghai(nowMs)
   const tradeDate = read.snapshot?.tradeDate ?? today
   let data = read.data
+  const snapshot = read.snapshot
+  const crossDay = tradeDate !== today || !snapshot
 
-  const rejectAllStrategy = !isValidStrategyMarketInput(read) || tradeDate !== today
-
-  const scrub = (
-    enabled: boolean,
-    component: keyof AShareData['quality'],
-    clear: (d: AShareData) => AShareData,
-  ) => {
+  const verdict = (component: keyof AShareData['quality']) => {
     const q = data.quality[component]
-    const bad = enabled || !fieldAsOfOk(q.asOf, today)
-    if (!bad) return
-    data = clear(data)
+    if (!q) return { bad: true, keepHistory: false, reason: 'strategy field rejected for tradeDate/freshness' }
+    if (crossDay || !fieldAsOfOk(q.asOf, today)) {
+      return { bad: true, keepHistory: false, reason: 'strategy field rejected for tradeDate/freshness' }
+    }
+    const field = evaluateFieldFreshness(q, snapshot, nowMs, String(component))
+    if (field.expired || q.stale || q.status === 'stale') {
+      return { bad: true, keepHistory: true, reason: field.reason ?? 'stale strategy field' }
+    }
+    return { bad: false, keepHistory: false, reason: '' }
   }
 
-  scrub(rejectAllStrategy, 'breadth', (d) => ({
+  const apply = (
+    component: 'breadth' | 'limitUp' | 'limitDown' | 'promotion',
+    clear: (d: AShareData) => AShareData,
+  ) => {
+    const result = verdict(component)
+    if (!result.bad) return
+    if (!result.keepHistory) {
+      data = clear(data)
+      return
+    }
+    const current = data.quality[component]
+    if (!current) {
+      data = clear(data)
+      return
+    }
+    data = {
+      ...data,
+      quality: {
+        ...data.quality,
+        [component]: historicalQuality(component, current, result.reason),
+      },
+    }
+  }
+
+  apply('breadth', (d) => ({
     ...d,
     advance: null,
     decline: null,
@@ -50,7 +82,7 @@ export function gateAShareForConsumers(
     },
   }))
 
-  scrub(rejectAllStrategy, 'limitUp', (d) => ({
+  apply('limitUp', (d) => ({
     ...d,
     limitUpCount: null,
     limitUpStocks: null,
@@ -64,7 +96,7 @@ export function gateAShareForConsumers(
     },
   }))
 
-  scrub(rejectAllStrategy, 'limitDown', (d) => ({
+  apply('limitDown', (d) => ({
     ...d,
     limitDownCount: null,
     limitDownStocks: null,
@@ -78,7 +110,7 @@ export function gateAShareForConsumers(
     },
   }))
 
-  scrub(rejectAllStrategy, 'promotion', (d) => ({
+  apply('promotion', (d) => ({
     ...d,
     promotionRate: null,
     promotedCount: null,
@@ -105,43 +137,36 @@ export function gateHotListForConsumers(
   read: MarketCenterRead<HotListData>,
   nowMs = Date.now(),
 ): HotListData {
-  if (isValidStrategyMarketInput(read)) {
-    const today = todayShanghai(nowMs)
-    let data = read.data
-    for (const key of ['eastmoney', 'ths', 'dragonTiger'] as const) {
-      const q = data.sourceStatus[key]
-      if (q.asOf && q.asOf !== today) {
-        data = {
-          ...data,
-          [key]: [],
-          sourceStatus: {
-            ...data.sourceStatus,
-            [key]: unavailableComponent(key, q.source || 'market-center', 'cross-day hotlist rejected', {
-              asOf: q.asOf,
-              receivedAt: q.receivedAt,
-              providerAt: q.providerAt,
-            }),
-          },
-        }
+  const today = todayShanghai(nowMs)
+  const snapshot = read.snapshot
+  let data = read.data
+  for (const key of ['eastmoney', 'ths', 'dragonTiger'] as const) {
+    const q = data.sourceStatus[key]
+    if (!snapshot || (q.asOf && q.asOf !== today) || (snapshot.tradeDate !== today)) {
+      data = {
+        ...data,
+        [key]: [],
+        sourceStatus: {
+          ...data.sourceStatus,
+          [key]: unavailableComponent(key, q.source || 'market-center', 'cross-day hotlist rejected', {
+            asOf: q.asOf,
+            receivedAt: q.receivedAt,
+            providerAt: q.providerAt,
+          }),
+        },
+      }
+      continue
+    }
+    const field = evaluateFieldFreshness(q, snapshot, nowMs, key)
+    if (field.expired || q.stale || q.status === 'stale') {
+      data = {
+        ...data,
+        sourceStatus: {
+          ...data.sourceStatus,
+          [key]: labelHistoricalReference(q, field.reason ?? 'stale hotlist source'),
+        },
       }
     }
-    return data
   }
-  // Whole snapshot rejected for strategy — keep display lists but mark sources unavailable for scoring.
-  const data = read.data
-  const stamp = (key: 'eastmoney' | 'ths' | 'dragonTiger') =>
-    unavailableComponent(key, data.sourceStatus[key].source || 'market-center', 'strategy input rejected', {
-      asOf: data.sourceStatus[key].asOf,
-      receivedAt: data.sourceStatus[key].receivedAt,
-      providerAt: data.sourceStatus[key].providerAt,
-    })
-  return {
-    ...data,
-    sourceStatus: {
-      eastmoney: stamp('eastmoney'),
-      ths: stamp('ths'),
-      dragonTiger: stamp('dragonTiger'),
-    },
-  }
+  return data
 }
-

@@ -70,7 +70,9 @@ describe('ashare/hotlist local wiring', () => {
     const h = hot(receivedAt)
     // Keep component asOf aligned with the live trade date so consumer gates do not scrub diagnostics.
     for (const key of Object.keys(a.quality) as Array<keyof typeof a.quality>) {
-      a.quality[key] = { ...a.quality[key], asOf: tradeDate, receivedAt }
+      const current = a.quality[key]
+      if (!current) continue
+      a.quality[key] = { ...current, asOf: tradeDate, receivedAt }
     }
     for (const key of Object.keys(h.sourceStatus) as Array<keyof typeof h.sourceStatus>) {
       h.sourceStatus[key] = { ...h.sourceStatus[key], asOf: tradeDate, receivedAt }

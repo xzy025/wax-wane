@@ -118,14 +118,8 @@ export class MarketCenterHealthStore {
       // Do NOT increment requests here — recordAttempt owns that counter.
     }
     atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
-    if (input.durationMs != null) {
-      this.recordSourceMetrics({
-        source: input.dataset,
-        durationMs: input.durationMs,
-        error: true,
-        failureKind: input.kind,
-      })
-    }
+    // Source request/error counters are owned by recordRequestMetrics so one
+    // failed batch is not registered twice.
     return next
   }
 

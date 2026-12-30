@@ -1,7 +1,7 @@
 import { unavailableComponent, type DataComponentQuality } from '../dataQuality'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
-import { demoteQualityToStale, evaluateSnapshotFreshness, markComponentsStale } from './freshness'
+import { evaluateFieldFreshness, evaluateSnapshotFreshness, labelHistoricalReference, markComponentsStale } from './freshness'
 import { getMarketCenterStore } from './store'
 import type { MarketCenterSnapshot } from './types'
 
@@ -80,32 +80,39 @@ function applyAShareFreshness(
       quality: markComponentsStale(payload.quality, reason),
     }
   } else {
-    // Field-level: only demote components whose own asOf/tradeDate fails.
-    // A single expired strategy field must not demote unrelated fresh quotes.
+    // Field-level freshness. One expired field must not demote unrelated fresh quotes.
     const nextQuality = { ...payload.quality }
     let touched = false
+    let strategyFieldExpired = false
+    const nowMs = opts.nowMs ?? Date.now()
     for (const key of Object.keys(nextQuality) as Array<keyof typeof nextQuality>) {
       const q = nextQuality[key]
-      const fieldWrongDay = Boolean(q.asOf && q.asOf !== snapshot.tradeDate)
-      if (fieldWrongDay) {
-        nextQuality[key] = demoteQualityToStale(q, `field asOf ${q.asOf} != snapshot tradeDate ${snapshot.tradeDate}`)
+      if (!q) continue
+      const field = evaluateFieldFreshness(q, snapshot, nowMs, String(key))
+      if (field.expired) {
+        nextQuality[key] = labelHistoricalReference(q, field.reason ?? reason)
         touched = true
-      } else if (decision.expired && (key === 'volume' || key === 'indices')) {
-        // Time-sensitive quote fields follow snapshot TTL; strategy pools stay on their own asOf.
-        nextQuality[key] = demoteQualityToStale(q, reason)
-        touched = true
+        if (key === 'limitUp' || key === 'limitDown' || key === 'breadth' || key === 'promotion') {
+          strategyFieldExpired = true
+        }
       }
     }
     if (touched) data = { ...payload, quality: nextQuality }
+    ;(data as AShareData & { strategyFieldExpired?: boolean }).strategyFieldExpired = strategyFieldExpired
   }
 
   const stale = decision.demoteFromFull || opts.recoveredFromCorruption
+  const strategyFieldExpired = Boolean((data as AShareData & { strategyFieldExpired?: boolean }).strategyFieldExpired)
+  if ('strategyFieldExpired' in (data as object)) {
+    const { strategyFieldExpired: _drop, ...rest } = data as AShareData & { strategyFieldExpired?: boolean }
+    data = rest
+  }
   return {
     data,
     snapshot,
     stale,
     recoveredFromCorruption: opts.recoveredFromCorruption,
-    rejectForStrategy: decision.rejectForStrategy || opts.recoveredFromCorruption,
+    rejectForStrategy: decision.rejectForStrategy || opts.recoveredFromCorruption || strategyFieldExpired,
     freshnessReasons: [
       ...decision.reasons,
       ...(opts.recoveredFromCorruption ? ['recovered from corrupt latest'] : []),
@@ -130,10 +137,12 @@ function applyHotListFreshness(
   } else {
     const nextStatus = { ...payload.sourceStatus }
     let touched = false
+    const nowMs = opts.nowMs ?? Date.now()
     for (const key of Object.keys(nextStatus) as Array<keyof typeof nextStatus>) {
       const q = nextStatus[key]
-      if (q.asOf && q.asOf !== snapshot.tradeDate) {
-        nextStatus[key] = demoteQualityToStale(q, `field asOf ${q.asOf} != snapshot tradeDate ${snapshot.tradeDate}`)
+      const field = evaluateFieldFreshness(q, snapshot, nowMs, String(key))
+      if (field.expired) {
+        nextStatus[key] = labelHistoricalReference(q, field.reason ?? reason)
         touched = true
       }
     }

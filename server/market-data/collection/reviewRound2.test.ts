@@ -17,7 +17,6 @@ import { resetMarketCenterStore } from './store'
 import { applyAShareFieldFallback, applyHotListFieldFallback } from './fieldFallback'
 import { gateAShareForConsumers } from './strategyGate'
 import { resolvePublishPhase } from './phaseResolve'
-import { resetOutboundHttpForTests, snapshotOutboundHttp } from './outboundHttpMeter'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
 
@@ -376,7 +375,6 @@ describe('MD-001 review round 2', () => {
     resetMarketCenterModeCache()
     resetMarketCenterStore(root)
     resetMarketCenterHealthStore(root)
-    resetOutboundHttpForTests()
 
     const nowMs = Date.now()
     const receivedAt = new Date(nowMs).toISOString()
@@ -405,7 +403,8 @@ describe('MD-001 review round 2', () => {
     })
 
     vi.resetModules()
-    resetOutboundHttpForTests()
+    const meter = await import('./outboundHttpMeter')
+    meter.resetOutboundHttpForTests()
     const llm = await import('../../lib/llm')
     const em = await import('../../lib/emFetch')
     const proxySpy = vi.spyOn(llm, 'fetchWithProxy').mockImplementation(async (url: string) => {
@@ -426,7 +425,7 @@ describe('MD-001 review round 2', () => {
     const { port } = server.address() as { port: number }
     const base = `http://127.0.0.1:${port}`
 
-    const before = snapshotOutboundHttp()
+    const before = meter.snapshotOutboundHttp()
 
     const healthBefore = await fetch(`${base}/api/ops/market-health`).then((r) => r.json()) as { mode: string }
     expect(healthBefore.mode).toBe('local')
@@ -449,7 +448,7 @@ describe('MD-001 review round 2', () => {
       await fetch(`${base}/api/hotlist`)
     }
 
-    const after = snapshotOutboundHttp()
+    const after = meter.snapshotOutboundHttp()
     expect(after.requested - before.requested).toBe(0)
     expect(after.sent - before.sent).toBe(0)
     expect(after.retries - before.retries).toBe(0)

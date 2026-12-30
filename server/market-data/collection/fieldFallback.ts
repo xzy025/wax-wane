@@ -122,27 +122,48 @@ export function applyAShareFieldFallback(
   let volumeHistory = current.volumeHistory
   let totalTurnover = current.totalTurnover
   let volumeQuality = current.quality.volume
+  let volumeHistoryQuality = current.quality.volumeHistory ?? current.quality.volume
+  let totalTurnoverQuality = current.quality.totalTurnover ?? current.quality.volume
   const prevSameDay = sameTradeDate(previous.quality.volume, tradeDate)
+  let historyBackfilled = false
+  let turnoverBackfilled = false
 
   if (volumeHistory == null && previous.volumeHistory != null && prevSameDay) {
-    const q = copyQuality('volume', previous.quality.volume, reason + ' (volumeHistory)')
+    const q = copyQuality('volumeHistory', previous.quality.volumeHistory ?? previous.quality.volume, reason + ' (volumeHistory)')
     if (q) {
       volumeHistory = previous.volumeHistory
+      volumeHistoryQuality = q
+      historyBackfilled = true
       if (isUnavailable(volumeQuality)) volumeQuality = q
     }
   }
 
   if (totalTurnover == null && previous.totalTurnover != null && prevSameDay) {
-    const q = copyQuality('volume', previous.quality.volume, reason + ' (totalTurnover)')
+    const q = copyQuality('totalTurnover', previous.quality.totalTurnover ?? previous.quality.volume, reason + ' (totalTurnover)')
     if (q) {
       totalTurnover = previous.totalTurnover
-      if (isUnavailable(volumeQuality)) volumeQuality = q
+      totalTurnoverQuality = { ...q, status: 'stale', stale: true }
+      turnoverBackfilled = true
     }
   }
 
-  if (current.volumeHistory != null) volumeHistory = current.volumeHistory
-  if (current.totalTurnover != null) totalTurnover = current.totalTurnover
-  if (!isUnavailable(current.quality.volume) && current.volumeHistory != null && current.totalTurnover != null) {
+  if (current.volumeHistory != null) {
+    volumeHistory = current.volumeHistory
+    if (!historyBackfilled) volumeHistoryQuality = current.quality.volumeHistory ?? current.quality.volume
+  }
+  if (current.totalTurnover != null) {
+    totalTurnover = current.totalTurnover
+    if (!turnoverBackfilled) totalTurnoverQuality = current.quality.totalTurnover ?? current.quality.volume
+  }
+  if (turnoverBackfilled) {
+    totalTurnoverQuality = {
+      ...totalTurnoverQuality,
+      component: 'totalTurnover',
+      status: 'stale',
+      stale: true,
+    }
+  }
+  if (!turnoverBackfilled && !historyBackfilled && !isUnavailable(current.quality.volume) && current.volumeHistory != null && current.totalTurnover != null) {
     volumeQuality = current.quality.volume
   }
 
@@ -150,7 +171,12 @@ export function applyAShareFieldFallback(
     ...next,
     volumeHistory,
     totalTurnover,
-    quality: { ...next.quality, volume: volumeQuality },
+    quality: {
+      ...next.quality,
+      volume: volumeQuality,
+      volumeHistory: volumeHistoryQuality,
+      totalTurnover: totalTurnoverQuality,
+    },
   }
 
   return next

@@ -1,3 +1,4 @@
+import { recordOutboundRequested, recordOutboundSent } from '../../collection/outboundHttpMeter'
 export const THS_WEB_HOTLIST_URL = 'https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock?stock_type=a&type=hour&list_type=normal'
 
 export interface ThsWebHotStock {
@@ -69,6 +70,8 @@ export async function fetchThsWebHotList(options: {
   fetchImpl?: ThsWebFetch
   now?: () => Date
 } = {}): Promise<ThsWebHotListResult> {
+  recordOutboundRequested(THS_WEB_HOTLIST_URL)
+  recordOutboundSent(THS_WEB_HOTLIST_URL, 0)
   const response = await (options.fetchImpl ?? fetch)(THS_WEB_HOTLIST_URL, {
     headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://www.10jqka.com.cn/' },
     signal: AbortSignal.timeout(5_000),

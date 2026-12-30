@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { todayShanghai } from '../../lib/time'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
-import { ashareComponents, earliestReceivedAt, hotlistComponents, latestProviderAt } from './components'
+import { ashareComponents, earliestReceivedAt, hotlistComponents, latestProviderAt, latestReceivedAt } from './components'
 import { applyAShareFieldFallback, applyHotListFieldFallback } from './fieldFallback'
 import { computeExpiresAt } from './freshness'
 import { sha256Json } from './hash'
@@ -59,7 +59,14 @@ function buildSnapshot<T>(input: {
     receivedAt,
     firstSeenAt,
     publishedAt,
-    expiresAt: computeExpiresAt({ tradeDate: input.tradeDate, phase: input.phase, receivedAt, nowMs: input.publishMs }),
+    // Overall expiry follows the newest field observation so one carried old field
+    // cannot expire a snapshot whose other fields were just collected.
+    expiresAt: computeExpiresAt({
+      tradeDate: input.tradeDate,
+      phase: input.phase,
+      receivedAt: latestReceivedAt(input.components, publishedAt),
+      nowMs: input.publishMs,
+    }),
     payloadHash: sha256Json(input.payload),
     components: input.components,
     payload: input.payload,

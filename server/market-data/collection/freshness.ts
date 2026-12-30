@@ -164,3 +164,41 @@ export function fallbackComponentFromPrevious(
     missingReasons: [reason],
   })
 }
+
+const STRATEGY_FIELDS = new Set(['limitUp', 'limitDown', 'breadth', 'promotion'])
+
+export function shanghaiCloseMs(tradeDate: string): number {
+  return Date.parse(`${tradeDate}T15:00:00+08:00`)
+}
+
+/** Per-field freshness. Does not use the snapshot's oldest receivedAt. */
+export function evaluateFieldFreshness(
+  quality: Pick<DataComponentQuality, 'status' | 'stale' | 'receivedAt' | 'asOf'>,
+  snapshot: Pick<MarketCenterSnapshot, 'tradeDate' | 'phase'>,
+  nowMs = Date.now(),
+  field?: string,
+): { expired: boolean; historicalReference: boolean; reason: string | null } {
+  if (quality.asOf && quality.asOf !== snapshot.tradeDate) {
+    return { expired: true, historicalReference: true, reason: `field asOf ${quality.asOf} != snapshot tradeDate ${snapshot.tradeDate}` }
+  }
+  if (quality.stale || quality.status === 'stale') {
+    return { expired: true, historicalReference: true, reason: 'field marked stale' }
+  }
+  const receivedMs = quality.receivedAt ? Date.parse(quality.receivedAt) : NaN
+  if (snapshot.phase === 'intraday' && Number.isFinite(receivedMs) && nowMs - receivedMs > INTRADAY_FULL_TTL_MS) {
+    return { expired: true, historicalReference: true, reason: 'field intraday TTL exceeded' }
+  }
+  const strategyField = !field || STRATEGY_FIELDS.has(field)
+  if (strategyField && snapshot.phase === 'settlement' && Number.isFinite(receivedMs) && receivedMs < shanghaiCloseMs(snapshot.tradeDate)) {
+    return { expired: true, historicalReference: true, reason: 'settlement cannot inherit unconfirmed intraday strategy field' }
+  }
+  return { expired: false, historicalReference: false, reason: null }
+}
+
+export function labelHistoricalReference<T extends DataComponentQuality>(quality: T, reason: string): T {
+  const labeled = demoteQualityToStale(quality, reason)
+  return {
+    ...labeled,
+    warnings: [...new Set([...(labeled.warnings ?? []), 'historical reference'])],
+  }
+}

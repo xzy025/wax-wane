@@ -5,7 +5,8 @@ import { marketCenterPhaseAt } from './phase'
 import { publishAShareSnapshot, publishHotListSnapshot } from './publisher'
 import { resolveMarketCenterRoot } from './paths'
 import { runWithCollectionAbort } from './collectionAbort'
-import { readEmTransportTotals, transportDelta } from './transportMetrics'
+import { readBatchTransportTotals, readEmTransportTotals, transportDelta } from './transportMetrics'
+import { runWithTransportBatch } from './outboundHttpMeter'
 import { todayShanghai } from '../../lib/time'
 import type { FailureKind, MarketCenterDataset } from './types'
 
@@ -71,6 +72,19 @@ async function withCollectionDeadline<T>(
  * Scheduler-only collect. Always hits upstream adapters (fresh), then publishes.
  * Never used by page reads in local mode.
  */
+
+function batchDelta(
+  usingInjectedCollector: boolean,
+  transportBefore: ReturnType<typeof readEmTransportTotals>,
+) {
+  if (usingInjectedCollector) return { monitored: false, requested: 0, sent: 0, retries: 0 }
+  const batch = readBatchTransportTotals()
+  if (batch) {
+    return { monitored: true, requested: batch.requested, sent: batch.sent, retries: batch.retries }
+  }
+  return transportDelta(transportBefore, readEmTransportTotals())
+}
+
 export async function collectMarketCenterDataset(
   dataset: MarketCenterDataset,
   options?: {
@@ -122,6 +136,8 @@ export async function collectMarketCenterDataset(
   const transportBefore = usingInjectedCollector ? null : readEmTransportTotals()
 
   try {
+    return await runWithTransportBatch(dataset, async () => {
+    try {
     if (dataset === 'ashare') {
       const data = await withCollectionDeadline(deadlineMs, async (signal) => {
         if (options?.collectAShare) return options.collectAShare(signal)
@@ -135,7 +151,7 @@ export async function collectMarketCenterDataset(
         phase,
         tradeDate,
       })
-      const delta = transportDelta(transportBefore, readEmTransportTotals())
+      const delta = batchDelta(usingInjectedCollector, transportBefore)
       health.recordRequestMetrics({
         dataset,
         sent: delta.sent,
@@ -160,7 +176,7 @@ export async function collectMarketCenterDataset(
       phase,
       tradeDate,
     })
-    const delta = transportDelta(transportBefore, readEmTransportTotals())
+    const delta = batchDelta(usingInjectedCollector, transportBefore)
     health.recordRequestMetrics({
       dataset,
       sent: delta.sent,
@@ -171,9 +187,9 @@ export async function collectMarketCenterDataset(
       transportMonitored: !usingInjectedCollector && delta.monitored,
     })
     return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
-  } catch (err) {
+    } catch (err) {
     const classified = classifyError(err)
-    const delta = transportDelta(transportBefore, readEmTransportTotals())
+    const delta = batchDelta(usingInjectedCollector, transportBefore)
     health.recordFailure({
       dataset,
       kind: classified.kind,
@@ -196,6 +212,8 @@ export async function collectMarketCenterDataset(
       kind: classified.kind,
       reason: err instanceof Error ? err.message : String(err),
     }
+    }
+    })
   } finally {
     lock.release()
   }

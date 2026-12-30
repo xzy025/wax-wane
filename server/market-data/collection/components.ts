@@ -31,6 +31,16 @@ export function earliestReceivedAt(components: SnapshotComponentMeta[], fallback
   return best ?? fallback
 }
 
+/** Newest component observation. Snapshot expiry must follow fresh fields, not the oldest carried field. */
+export function latestReceivedAt(components: SnapshotComponentMeta[], fallback: string): string {
+  let best: string | null = null
+  for (const c of components) {
+    if (!c.receivedAt) continue
+    if (!best || c.receivedAt > best) best = c.receivedAt
+  }
+  return best ?? fallback
+}
+
 export function latestProviderAt(components: SnapshotComponentMeta[]): string | null {
   let best: string | null = null
   for (const c of components) {

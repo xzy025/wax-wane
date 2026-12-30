@@ -131,6 +131,10 @@ export interface AShareData {
     limitDown: DataComponentQuality
     promotion: DataComponentQuality
     volume: DataComponentQuality
+    /** Quality of the historical volume series, independent of live turnover. */
+    volumeHistory?: DataComponentQuality
+    /** Quality of live total turnover, independent of the historical series. */
+    totalTurnover?: DataComponentQuality
   }
 }
 
