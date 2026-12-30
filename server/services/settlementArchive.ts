@@ -1,3 +1,5 @@
+import { isLocalMarketCenter } from '../market-data/collection/mode'
+import { ensureSettledAShare } from '../market-data/collection/scheduler'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -321,6 +323,7 @@ async function runStep<T extends { asof?: string }>(
   hasArchive: (date: string) => boolean,
   run: (() => Promise<T>) | undefined,
   timeoutMs: number,
+  prepare?: () => Promise<number>,
 ): Promise<SettlementStepStatus> {
   // 该步骤由私有战法层提供；未安装时跳过，不算失败。
   if (!run) return { name: step, status: 'skipped', reason: '未安装私有战法层，该步骤跳过' }
@@ -335,7 +338,10 @@ async function runStep<T extends { asof?: string }>(
     // second boundary protects the scheduler when a whole adapter hangs or a
     // fan-out forgets to settle; a late rejection is consumed below so it
     // cannot become an unhandled process-level error.
-    const result = await runBounded(step, run, timeoutMs)
+    // The shared collection is independently bounded. Keep each consumer's
+    // step budget, capped by the remaining time for this archive attempt.
+    const remaining = prepare ? await prepare() : timeoutMs
+    const result = await runBounded(step, run, remaining)
     if (result.asof !== date) {
       throw new Error(`结果 asof=${result.asof ?? '未知'} 与 ${date} 不一致`)
     }
@@ -384,18 +390,20 @@ export async function runSettledArchivePipeline(
     return Math.max(0, Math.min(stepTimeoutMs, options.attemptDeadlineAt - Date.now()))
   }
 
-  // The ladder is a smaller, independent settled snapshot. Run it first so a
-  // slow full-market screener scan cannot postpone the ladder archive and its
-  // outcome/promotion refresh indefinitely.
-  // The five source captures are independent. Running them as a bounded
-  // all-settled batch prevents a slow screener or narrative request from
-  // delaying the ladder retry window.
+  // Both dependent steps share one lazy collection. runStep skips existing
+  // archives before calling this function. Unrelated jobs can run in parallel.
+  let marketReady: Promise<void> | undefined
+  const prepareMarket = isLocalMarketCenter() ? async () => {
+    marketReady ??= ensureSettledAShare(date, nowMs, attemptCount, timeoutForNextStep())
+    await marketReady
+    return timeoutForNextStep()
+  } : undefined
   const [ladder, screener, structure, tempo, review] = await Promise.all([
-    runStep(date, 'ladder', deps.hasLadderArchive, () => deps.fetchLimitLadderAnalysis(date), timeoutForNextStep()),
+    runStep(date, 'ladder', deps.hasLadderArchive, () => deps.fetchLimitLadderAnalysis(date), timeoutForNextStep(), prepareMarket),
     runStep(date, 'screener', deps.hasScreenerArchive, deps.scanScreener, timeoutForNextStep()),
     runStep(date, 'structure', deps.hasStructureArchive, deps.fetchMarketStructure, timeoutForNextStep()),
     runStep(date, 'tempo', deps.hasTempoArchive, deps.fetchRotationTempo, timeoutForNextStep()),
-    runStep(date, 'review', deps.hasReviewArchive, deps.fetchDailyReview, timeoutForNextStep()),
+    runStep(date, 'review', deps.hasReviewArchive, deps.fetchDailyReview, timeoutForNextStep(), prepareMarket),
   ])
   const steps: SettlementStepStatus[] = [ladder, screener, structure, tempo, review]
   const ladderOk = ladder.status === 'completed' || ladder.status === 'skipped'

@@ -177,23 +177,25 @@ export const analyzeWithTheory: ToolModule = {
 
       // A股情绪周期分析
       if (analysisType === 'ashareBoard' || analysisType === 'all') {
-        const limitUpCount = breadth?.limitUpCount ?? limitPool?.count ?? 0
-        const limitDownCount = breadth?.limitDownCount ?? 0
-        const advance = breadth?.advance ?? 0
-        const decline = breadth?.decline ?? 0
-        const promotionRate = breadth?.promotionRate ?? 0
-
-        // 计算连板高度（从涨停池中获取）
-        const stocks = limitPool?.stocks ?? []
-        const maxBoardHeight = stocks.reduce((max: number, s: { consecutiveDays?: number }) => {
-          return Math.max(max, s.consecutiveDays ?? 0)
-        }, 0)
+        const limitUpCount = breadth?.limitUpCount ?? limitPool?.count ?? null
+        const limitDownCount = breadth?.limitDownCount ?? null
+        const advance = breadth?.advance ?? null
+        const decline = breadth?.decline ?? null
+        const promotionRate = breadth?.promotionRate ?? null
+        const stocks = limitPool?.stocks
+        const confirmedPool = Array.isArray(stocks) && stocks.length === limitUpCount &&
+          stocks.every((row: { consecutiveDays?: number }) => (row.consecutiveDays ?? 0) > 0)
+        const maxBoardHeight = confirmedPool
+          ? stocks.reduce((max: number, row: { consecutiveDays: number }) => Math.max(max, row.consecutiveDays), 0)
+          : null
 
         let phase = 'unknown'
         let phaseAnalysis = ''
         const strategies: string[] = []
 
-        if (maxBoardHeight <= 3 && limitUpCount < 30) {
+        if (maxBoardHeight == null) {
+          phaseAnalysis = '涨停池或连板高度未确认，暂不判断情绪周期'
+        } else if (maxBoardHeight <= 3 && limitUpCount < 30) {
           phase = 'icePoint'
           phaseAnalysis = '情绪处于冰点期，连板高度低，涨停家数少'
           strategies.push('空仓等待，观察首板股')
@@ -205,6 +207,8 @@ export const analyzeWithTheory: ToolModule = {
           phase = 'climax'
           phaseAnalysis = '情绪处于高潮期，连板高度高，涨停家数多'
           strategies.push('参与龙头，但要控制仓位')
+        } else if (maxBoardHeight > 4 && promotionRate == null) {
+          phaseAnalysis = '晋级率未确认，暂不判断退潮'
         } else if (maxBoardHeight > 4 && promotionRate < 30) {
           phase = 'retreat'
           phaseAnalysis = '情绪处于退潮期，高位股分歧'
@@ -215,7 +219,7 @@ export const analyzeWithTheory: ToolModule = {
 
         result.ashareBoard = {
           sentimentPhase: phase,
-          leaderStock: stocks[0]?.name ?? '无',
+          leaderStock: confirmedPool ? stocks[0]?.name ?? '无' : null,
           boardHeight: maxBoardHeight,
           limitUpCount,
           limitDownCount,

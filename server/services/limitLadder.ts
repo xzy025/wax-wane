@@ -17,7 +17,7 @@ import { emFetch } from '../lib/emFetch'
 import { todayShanghai } from '../lib/time'
 import { CLIST_FS } from '../config/market'
 import {
-  fetchAShareData,
+  fetchAShareDataForCalculation,
   fetchStockKline,
   mapLimit,
   type AShareData,
@@ -3095,7 +3095,7 @@ async function computeCurrentAnalysis(asof: string): Promise<LimitLadderAnalysis
   const sessionSettled = isLadderSettledWindow()
   const imported = importsByDate.get(asof) ?? null
   const [ashare, sentiment, kplResult] = await Promise.all([
-    fetchAShareData(),
+    fetchAShareDataForCalculation(),
     fetchSentiment(),
     fetchKplRealtimeLadder()
       .then((value) => ({ value, error: '' }))

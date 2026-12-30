@@ -54,15 +54,18 @@ export const screenStocks: ToolModule = {
       const candidates: StockCandidate[] = []
 
       // 市场情绪判断
-      const limitUpCount = breadth?.limitUpCount ?? 0
-      const limitDownCount = breadth?.limitDownCount ?? limitDown?.count ?? 0
-      const advance = breadth?.advance ?? 0
-      const decline = breadth?.decline ?? 0
+      const limitUpCount = breadth?.limitUpCount ?? limitUp?.count ?? null
+      const limitDownCount = breadth?.limitDownCount ?? limitDown?.count ?? null
+      const advance = breadth?.advance ?? null
+      const decline = breadth?.decline ?? null
 
       // 情绪判断逻辑
       let sentiment = 'neutral'
       let sentimentDesc = ''
-      if (limitUpCount >= 80 && limitDownCount < 20) {
+      if (limitUpCount == null || limitDownCount == null) {
+        sentiment = 'unknown'
+        sentimentDesc = '涨跌停家数未确认，暂不判断市场情绪'
+      } else if (limitUpCount >= 80 && limitDownCount < 20) {
         sentiment = 'very_good'
         sentimentDesc = '市场情绪非常好，适合大胆操作'
       } else if (limitUpCount >= 50 && limitDownCount < 40) {
@@ -81,7 +84,6 @@ export const screenStocks: ToolModule = {
 
       // 涨停股列表
       const limitUpStocks = limitUp?.stocks ?? []
-      const limitDownStocks = limitDown?.stocks ?? []
 
       // 指数数据
       const sseIndex = indices?.find((i: { code: string }) => i.code === '000001')
@@ -162,19 +164,17 @@ export const screenStocks: ToolModule = {
 
       // === 早盘低吸 ===
       if (model === 'morningDip' || model === 'all') {
-        const sseChange = sseIndex?.changePct ?? 0
-        const szseChange = szseIndex?.changePct ?? 0
-
-        if (sseChange < -1 || szseChange < -1) {
+        const falling = [sseIndex, szseIndex].find(index => index?.changePct < -1 && index?.price > 0)
+        if (falling) {
           // 指数下跌，可能有机会
           candidates.push({
-            code: '000001',
-            name: '上证指数',
-            price: sseIndex?.price ?? 0,
-            changePct: sseChange,
+            code: falling.code,
+            name: falling.name,
+            price: falling.price,
+            changePct: falling.changePct,
             turnoverRate: 0,
             amount: 0,
-            reason: `指数下跌 ${Math.abs(sseChange).toFixed(2)}%，关注沪深300成分股低吸机会`,
+            reason: `指数下跌 ${Math.abs(falling.changePct).toFixed(2)}%，关注沪深300成分股低吸机会`,
             model: '早盘低吸',
             confidence: 'medium',
           })
@@ -194,22 +194,24 @@ export const screenStocks: ToolModule = {
         sentiment,
         sentimentDesc,
         indices: {
-          sse: { name: '上证指数', price: sseIndex?.price ?? 0, changePct: sseIndex?.changePct ?? 0 },
-          szse: { name: '深证成指', price: szseIndex?.price ?? 0, changePct: szseIndex?.changePct ?? 0 },
-          chinext: { name: '创业板指', price: chinextIndex?.price ?? 0, changePct: chinextIndex?.changePct ?? 0 },
+          sse: { name: '上证指数', price: sseIndex?.price ?? null, changePct: sseIndex?.changePct ?? null },
+          szse: { name: '深证成指', price: szseIndex?.price ?? null, changePct: szseIndex?.changePct ?? null },
+          chinext: { name: '创业板指', price: chinextIndex?.price ?? null, changePct: chinextIndex?.changePct ?? null },
         },
         breadth: {
           limitUpCount,
           limitDownCount,
           advance,
           decline,
-          adRatio: decline > 0 ? (advance / decline).toFixed(2) : 'N/A',
+          adRatio: advance != null && decline > 0 ? (advance / decline).toFixed(2) : 'N/A',
         },
       }
 
       // 操作建议
       let advice = ''
-      if (sentiment === 'very_bad') {
+      if (sentiment === 'unknown') {
+        advice = '缺少有效涨跌停数据，暂不提供操作建议。'
+      } else if (sentiment === 'very_bad') {
         advice = '❌ 市场情绪极差，建议空仓等待，不要操作。'
       } else if (sentiment === 'bad') {
         advice = '⚠️ 市场情绪较差，建议观望或极轻仓练习。'

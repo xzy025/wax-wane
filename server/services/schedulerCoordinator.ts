@@ -13,6 +13,7 @@ import {
   runLimitLadderAuctionSchedulerTick,
 } from './limitLadder'
 import { runMoneyFlowSchedulerTick } from './moneyflowScheduler'
+import { runMarketCenterSchedulerTick } from '../market-data/collection/scheduler'
 import { runSettledArchiveSchedulerTick } from './settlementArchive'
 import { getStrategy } from '../strategy/loader'
 import { todayShanghai } from '../lib/time'
@@ -30,6 +31,7 @@ export interface SchedulerCoordinatorJobs {
   relayCapture?: SchedulerJob
   auctionResearch?: SchedulerJob
   newsFlash?: SchedulerJob
+  marketCenter?: SchedulerJob
 }
 
 export interface SchedulerCoordinatorOptions {
@@ -109,6 +111,7 @@ function defaultJobs(handlers: CheckpointHandlers): SchedulerCoordinatorJobs {
     relayCapture: runRelayCaptureTick,
     auctionResearch: runAuctionResearchTick,
     newsFlash: runNewsFlashTick,
+    marketCenter: (nowMs) => runMarketCenterSchedulerTick(nowMs),
   }
 }
 

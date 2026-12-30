@@ -14,6 +14,7 @@ import { getSchedulerCoordinatorStatus } from '../services/schedulerCoordinator'
 import { getStrategy } from '../strategy/loader'
 import { getQuickTinyMcpHealth, probeQuickTinyMcp } from '../services/quicktinyMcp'
 import { buildDataQualityAudit } from '../services/dataQualityAudit'
+import { attachSchedulerStatus, buildMarketHealthReport } from '../market-data/collection/health'
 
 const router = Router()
 
@@ -75,6 +76,16 @@ router.get('/api/ops/data-quality', async (_req, res) => {
   try {
     const report = await buildDataQualityAudit()
     res.status(report.overall === 'block' ? 503 : 200).json(report)
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unknown error' })
+  }
+})
+
+// Read-only market-center health. Never triggers upstream collection.
+router.get('/api/ops/market-health', (_req, res) => {
+  try {
+    const report = attachSchedulerStatus(buildMarketHealthReport(), getSchedulerCoordinatorStatus())
+    res.json(report)
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unknown error' })
   }

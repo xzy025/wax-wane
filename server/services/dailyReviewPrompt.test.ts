@@ -124,6 +124,15 @@ describe('buildReviewFacts — 事实摘要拼装', () => {
     expect(s).toContain('涨停 68')
   })
 
+  it('保留独立确认的零值和单边数据，不输出未知字段', () => {
+    const d = fullData()
+    if (d.ashare) Object.assign(d.ashare, { limitUp: 0, limitDown: null, advance: null, decline: 1800 })
+    const s = buildReviewFacts(d)
+    expect(s).toContain('涨停 0')
+    expect(s).toContain('下跌 1800')
+    expect(s).not.toMatch(/跌停|上涨 \d+ \/|null|undefined/)
+  })
+
   it('约X日事件带(约)标记', () => {
     const d = fullData()
     d.calendar = [{ date: '2026-07-09', country: '中国', name: 'CPI/PPI 月度物价数据', star: 3, approx: true, source: 'builtin' }]

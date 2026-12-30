@@ -1,4 +1,4 @@
-import { fetchAShareData } from './ashare'
+import { fetchAShareDataForCalculation } from './ashare'
 import { fetchIndexQuotes, type IndexQuote, type IndexSpec } from './emQuotes'
 import { fetchMacroData, type MacroIndicator } from './macro'
 import { fetchNewsFlashWindow, type NewsFlashItem } from './newsFlash'
@@ -542,7 +542,7 @@ export async function fetchDomesticMarketSnapshot(
 ): Promise<DomesticMarketSnapshot> {
   const expectedTradeDate = todayShanghai()
   const [data, styleIndices] = await Promise.all([
-    fetchAShareData(),
+    fetchAShareDataForCalculation(),
     fetchIndexQuotes(SIZE_STYLE_INDICES).catch(() => []),
   ])
   const snapshot = buildDomesticMarketSnapshot({

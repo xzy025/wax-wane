@@ -22,6 +22,10 @@ import {
   type DataComponentQuality,
 } from '../market-data/dataQuality'
 import { buildPointInTimeEvidence, type PointInTimeEvidence } from '../market-data/pointInTime'
+import { getMarketCenterMode } from '../market-data/collection/mode'
+import { readLatestAShare } from '../market-data/collection/reader'
+import { gateAShareForCalculation, gateAShareForConsumers } from '../market-data/collection/strategyGate'
+import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 // hq.sinajs.cn responds in GBK; decoding it as UTF-8 turns stock names into mojibake.
 let gbkDecoder: InstanceType<typeof TextDecoder> | null | undefined
@@ -127,6 +131,10 @@ export interface AShareData {
     limitDown: DataComponentQuality
     promotion: DataComponentQuality
     volume: DataComponentQuality
+    /** Quality of the historical volume series, independent of live turnover. */
+    volumeHistory?: DataComponentQuality
+    /** Quality of live total turnover, independent of the historical series. */
+    totalTurnover?: DataComponentQuality
   }
 }
 
@@ -1783,8 +1791,39 @@ async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
 
 // ── Main export ────────────────────────────────────────────
 
+export async function collectAShareDataFresh(options?: { signal?: AbortSignal }): Promise<AShareData> {
+  options?.signal?.throwIfAborted()
+  return fetchAShareDataFresh()
+}
+
+
+/** Local-mode read for ladder/sentiment calculations. Expired strategy fields are cleared. */
+export async function fetchAShareDataForCalculation(): Promise<AShareData> {
+  const mode = getMarketCenterMode()
+  if (mode === 'local') {
+    return gateAShareForCalculation(readLatestAShare({ allowEmpty: true }))
+  }
+  return fetchAShareData()
+}
+
 export async function fetchAShareData(): Promise<AShareData> {
-  return ashareCache.get()
+  const mode = getMarketCenterMode()
+  if (mode === 'local') {
+    return gateAShareForConsumers(readLatestAShare({ allowEmpty: true }))
+  }
+  const collectionStartedMs = Date.now()
+  const data = await ashareCache.get()
+  if (mode === 'shadow') {
+    try {
+      shadowPublishDataset('ashare', data, {
+        collectionStartedMs,
+        publishMs: Date.now(),
+      })
+    } catch (err) {
+      console.warn('[MarketCenter] shadow publish ashare failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  return data
 }
 
 async function fetchAShareDataFresh(): Promise<AShareData> {
@@ -1793,7 +1832,8 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   // NOTE: highs analysis (per-stock kline scan) is intentionally NOT here — it is
   // slow and lives behind its own /api/highs endpoint so it can never delay or
   // time out the core market data below.
-  const sessions = recentPoolDates(todayShanghai())
+  const targetDate = todayShanghai()
+  const sessions = recentPoolDates(targetDate)
   const currentPool = fetchLimitPoolWithFallback('up', sessions.current)
   const [breadthResult, limitUpResult, limitDownResult, promoResult, volumeResult] = await Promise.allSettled([
     fetchIndicesAndBreadth(),
@@ -1873,11 +1913,32 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
         )
         : unavailableComponent('volume', 'eastmoney+sina', volumeError, { asOf, receivedAt }),
   }
-  const totalTurnoverParts = ['000001', '399001'].map((code) => breadth.indices.find((index) => index.code === code)?.turnover)
-  const freshTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
-    ? totalTurnoverParts.reduce((sum, value) => sum + value, 0)
-    : null
-  const totalTurnover = freshTurnover == null && keptVolume ? previous?.totalTurnover ?? null : freshTurnover
+  quality.volumeHistory = keptVolume
+    ? staleSourceQuality('volumeHistory', previous?.quality.volumeHistory?.source ?? previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volumeHistory ?? previous?.quality.volume, volumeError)
+    : volume
+      ? component('volumeHistory', volume.source, volume.source === 'eastmoney' ? 'full' : 'degraded', volume.warnings, volume.derived)
+      : unavailableComponent('volumeHistory', 'eastmoney+sina', volumeError, { asOf, receivedAt })
+  // A pre-open quote may still describe yesterday. Only the two contributing
+  // indices determine the observation date, never the request or volume history.
+  const sh = breadth.indices.find((index) => index.code === '000001')
+  const sz = breadth.indices.find((index) => index.code === '399001')
+  const turnoverDate = sh?.dataAsOf && sh.dataAsOf === sz?.dataAsOf ? sh.dataAsOf : null
+  const previousQuality = previous?.quality.totalTurnover
+  let totalTurnover: number | null = null
+  if (sh && sz && turnoverDate === targetDate && Number.isFinite(sh.turnover) && Number.isFinite(sz.turnover)) {
+    totalTurnover = sh.turnover + sz.turnover
+    quality.totalTurnover = createComponentQuality('totalTurnover', {
+      source: breadth.source, status: breadth.source === 'sina' ? 'degraded' : 'full',
+      asOf: turnoverDate, receivedAt: breadth.receivedAt, derived: true,
+    })
+  } else if (previous?.totalTurnover != null && previousQuality?.asOf === targetDate) {
+    totalTurnover = previous.totalTurnover
+    quality.totalTurnover = staleSourceQuality('totalTurnover', previousQuality.source, previousQuality,
+      'live turnover unavailable; previous same-day turnover kept')
+  } else {
+    quality.totalTurnover = unavailableComponent('totalTurnover', breadth.source,
+      '沪深指数成交额缺失或行情日期与目标交易日不一致', { asOf: turnoverDate, receivedAt: breadth.receivedAt })
+  }
 
   const data: AShareData = {
     indices: breadth.indices,
