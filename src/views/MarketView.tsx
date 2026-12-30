@@ -30,7 +30,7 @@ export default function MarketView({
         kicker: 'DAILY MARKET BRIEF',
         title: '先看环境，再找机会',
         description: '把宏观、指数、情绪与热度放在同一条研究路径里，减少在数据之间来回切换。',
-        live: '研究窗口',
+        live: '实时',
         window: '当前数据窗口',
         sequence: '研究顺序',
         sequenceValue: '宏观 → A股 → 跨市场',
@@ -53,7 +53,7 @@ export default function MarketView({
         kicker: 'DAILY MARKET BRIEF',
         title: 'Read the regime, then find the edge',
         description: 'Macro, indices, breadth, sentiment, and heat now follow one research path.',
-        live: 'Research window',
+        live: 'LIVE',
         window: 'Data window',
         sequence: 'Research order',
         sequenceValue: 'Macro → A-share → Cross-market',
@@ -77,15 +77,17 @@ export default function MarketView({
     <div className="market-view">
       <section className="market-intro">
         <div className="market-intro-copy">
-          <p className="market-kicker">{copy.kicker}</p>
+          <p className="market-kicker">
+            <span>{copy.kicker}</span>
+            <span className="market-live-pill">
+              <span className="market-live-dot" aria-hidden="true" />
+              <span>{copy.live}</span>
+            </span>
+          </p>
           <h2>{copy.title}</h2>
           <p>{copy.description}</p>
         </div>
         <div className="market-intro-controls">
-          <div className="market-session-pill">
-            <span className="market-session-dot" aria-hidden="true" />
-            <span>{copy.live}</span>
-          </div>
           <MarketDatePicker
             selectedDate={selectedDate}
             onSelect={onSelectDate}

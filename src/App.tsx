@@ -16,15 +16,19 @@ import {
   Robot,
   Newspaper,
   Stack,
+  Sun,
+  Moon,
 } from 'phosphor-react'
 import { zh, en } from './i18n'
 import { StoreProvider, useAppState } from './store'
 import { AgentProvider } from './agent/agentStore'
 import { useRagSync } from './hooks/useRagSync'
 import { useGraphSync } from './hooks/useGraphSync'
+import { useTheme } from './hooks/useTheme'
 import SegmentedControl from './components/SegmentedControl'
 import { getLastTradingDay } from './components/MarketDatePicker'
 import { MobileHeader, MobileNavSheet, MobileTabBar } from './components/MobileNav'
+import { GlassButton, GlassSurfaceProvider } from './components/liquid-glass'
 import ErrorBoundary from './components/ErrorBoundary'
 import { invalidateLiveBanners } from './utils/marketHistory'
 import { fetchWithTimeout } from './utils/fetchWithTimeout'
@@ -77,6 +81,7 @@ function AppLayout() {
   const [selectedDate, setSelectedDate] = useState(getLastTradingDay())
   const [refreshKey, setRefreshKey] = useState(0)
   const [mobileNavPath, setMobileNavPath] = useState<string | null>(null)
+  const { theme, toggleTheme } = useTheme()
   const shellRef = useRef<HTMLElement>(null)
   const workspaceRef = useRef<HTMLElement>(null)
   const location = useLocation()
@@ -108,6 +113,15 @@ function AppLayout() {
   )
   const toggleLanguage = useCallback(() => setLanguage((lang) => (lang === 'zh' ? 'en' : 'zh')), [])
 
+  const themeToggleLabel =
+    theme === 'dark'
+      ? language === 'zh'
+        ? '切换浅色模式'
+        : 'Switch to light mode'
+      : language === 'zh'
+        ? '切换深色模式'
+        : 'Switch to dark mode'
+
   useEffect(() => {
     if (shellRef.current) shellRef.current.scrollTop = 0
     if (workspaceRef.current) workspaceRef.current.scrollTop = 0
@@ -119,16 +133,31 @@ function AppLayout() {
       ref={shellRef}
       className={`app-shell ${activeView === 'agent' ? 'app-shell--agent' : ''}`}
       lang={language === 'zh' ? 'zh-CN' : 'en'}
+      data-theme={theme}
     >
       <aside className="sidebar" aria-label="Primary navigation">
         <div className="brand">
           <div className="brand-mark">
             <ChartLineUp size={22} aria-hidden="true" />
           </div>
-          <div>
+          <div className="brand-copy">
             <strong>Wax Wane</strong>
             <span>{t.appSubtitle}</span>
           </div>
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            onClick={toggleTheme}
+            aria-label={themeToggleLabel}
+            aria-pressed={theme === 'light'}
+            title={themeToggleLabel}
+          >
+            {theme === 'dark' ? (
+              <Sun size={17} aria-hidden="true" />
+            ) : (
+              <Moon size={17} aria-hidden="true" />
+            )}
+          </button>
         </div>
 
         <nav className="nav-sections" aria-label="Primary navigation">
@@ -165,6 +194,8 @@ function AppLayout() {
         title={t.titles[activeView]}
         language={language}
         onToggleLanguage={toggleLanguage}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         navOpen={mobileNavOpen}
         onToggleNav={toggleMobileNav}
         t={t}
@@ -201,6 +232,22 @@ function AppLayout() {
                   onChange={(v) => setLanguage(v as 'zh' | 'en')}
                   icon={<Globe size={17} aria-hidden="true" />}
                 />
+              </div>
+              <div className="topbar-theme-control">
+                <GlassButton
+                  size="md"
+                  className="theme-toggle-btn w-10 !px-0"
+                  onClick={toggleTheme}
+                  aria-label={themeToggleLabel}
+                  aria-pressed={theme === 'light'}
+                  title={themeToggleLabel}
+                >
+                  {theme === 'dark' ? (
+                    <Sun size={18} aria-hidden="true" />
+                  ) : (
+                    <Moon size={18} aria-hidden="true" />
+                  )}
+                </GlassButton>
               </div>
             </div>
           </header>
@@ -281,12 +328,14 @@ function AppLayout() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <StoreProvider>
-        <AgentProvider>
-          <AppLayout />
-        </AgentProvider>
-      </StoreProvider>
-    </BrowserRouter>
+    <GlassSurfaceProvider surface="hybrid">
+      <BrowserRouter>
+        <StoreProvider>
+          <AgentProvider>
+            <AppLayout />
+          </AgentProvider>
+        </StoreProvider>
+      </BrowserRouter>
+    </GlassSurfaceProvider>
   )
 }

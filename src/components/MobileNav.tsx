@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react'
 import { NavLink } from 'react-router-dom'
-import { ChartLineUp, Globe, List, SquaresFour, X } from 'phosphor-react'
+import { ChartLineUp, Globe, List, Moon, SquaresFour, Sun, X } from 'phosphor-react'
+import { GlassLayer } from './liquid-glass'
+import type { ThemeMode } from '../hooks/useTheme'
 import type { Translation } from '../types'
 
 export interface MobileNavItem {
@@ -22,6 +24,8 @@ interface MobileHeaderProps {
   title: string
   language: 'zh' | 'en'
   onToggleLanguage: () => void
+  theme?: ThemeMode
+  onToggleTheme?: () => void
   navOpen: boolean
   onToggleNav: () => void
   t: Translation
@@ -31,10 +35,21 @@ export function MobileHeader({
   title,
   language,
   onToggleLanguage,
+  theme = 'dark',
+  onToggleTheme,
   navOpen,
   onToggleNav,
   t,
 }: MobileHeaderProps) {
+  const themeLabel =
+    theme === 'dark'
+      ? language === 'zh'
+        ? '切换浅色模式'
+        : 'Switch to light mode'
+      : language === 'zh'
+        ? '切换深色模式'
+        : 'Switch to dark mode'
+
   return (
     <header className="mobile-header">
       <div className="mobile-header-left">
@@ -45,6 +60,22 @@ export function MobileHeader({
       </div>
 
       <div className="mobile-header-actions">
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="mobile-header-btn mobile-theme-btn"
+            onClick={onToggleTheme}
+            aria-label={themeLabel}
+            aria-pressed={theme === 'light'}
+            title={themeLabel}
+          >
+            {theme === 'dark' ? (
+              <Sun size={16} aria-hidden={true} />
+            ) : (
+              <Moon size={16} aria-hidden={true} />
+            )}
+          </button>
+        )}
         <button
           type="button"
           className="mobile-header-btn mobile-lang-btn"
@@ -94,37 +125,42 @@ export function MobileTabBar({
   )
 
   return (
-    <nav
-      className="mobile-tabbar"
-      aria-label={language === 'zh' ? '底部主导航' : 'Bottom navigation'}
-    >
-      {primaryItems.map((item) => {
-        const Icon = item.icon
-        return (
-          <NavLink
-            key={item.id}
-            to={item.path}
-            className={({ isActive }) => `mobile-tab-item ${isActive && !navOpen ? 'active' : ''}`}
+    <div className="mobile-tabbar-dock">
+      <div className="mobile-tabbar-glass relative isolate rounded-[28px]" data-glass-host="">
+        <GlassLayer surface="hybrid" pull={false} interactive={false} />
+        <nav
+          className="mobile-tabbar"
+          aria-label={language === 'zh' ? '底部主导航' : 'Bottom navigation'}
+        >
+          {primaryItems.map((item) => {
+            const Icon = item.icon
+            return (
+              <NavLink
+                key={item.id}
+                to={item.path}
+                className={({ isActive }) => `mobile-tab-item ${isActive && !navOpen ? 'active' : ''}`}
+              >
+                <Icon size={20} aria-hidden={true} />
+                <span>{t.nav[item.id]}</span>
+              </NavLink>
+            )
+          })}
+          <button
+            type="button"
+            className={`mobile-tab-item ${navOpen || isSecondaryActive ? 'active' : ''}`}
+            onClick={onToggleNav}
+            aria-expanded={navOpen}
+            aria-controls="mobile-nav-sheet"
           >
-            <Icon size={20} aria-hidden={true} />
-            <span>{t.nav[item.id]}</span>
-          </NavLink>
-        )
-      })}
-      <button
-        type="button"
-        className={`mobile-tab-item ${navOpen || isSecondaryActive ? 'active' : ''}`}
-        onClick={onToggleNav}
-        aria-expanded={navOpen}
-        aria-controls="mobile-nav-sheet"
-      >
-        <span className="mobile-tab-icon-wrap">
-          <SquaresFour size={20} aria-hidden={true} />
-          {isSecondaryActive && !navOpen && <i className="mobile-tab-dot" aria-hidden={true} />}
-        </span>
-        <span>{language === 'zh' ? '更多' : 'More'}</span>
-      </button>
-    </nav>
+            <span className="mobile-tab-icon-wrap">
+              <SquaresFour size={20} aria-hidden={true} />
+              {isSecondaryActive && !navOpen && <i className="mobile-tab-dot" aria-hidden={true} />}
+            </span>
+            <span>{language === 'zh' ? '更多' : 'More'}</span>
+          </button>
+        </nav>
+      </div>
+    </div>
   )
 }
 

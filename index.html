@@ -1,15 +1,35 @@
 <!doctype html>
-<html lang="zh-CN" style="background: #0a0e16">
+<html lang="zh-CN" class="dark" style="background: #070a12">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0a0e16" />
+    <meta name="theme-color" content="#070a12" />
     <meta name="color-scheme" content="dark" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="format-detection" content="telephone=no, date=no, address=no, email=no" />
     <title>Wax Wane</title>
+    <script>
+      ;(function () {
+        try {
+          var t = localStorage.getItem('wax-wane-theme')
+          if (t === 'light') {
+            var r = document.documentElement
+            r.classList.remove('dark')
+            r.dataset.theme = 'light'
+            r.style.background = '#edf2fa'
+            r.style.colorScheme = 'light'
+            var tc = document.querySelector('meta[name="theme-color"]')
+            if (tc) tc.setAttribute('content', '#edf2fa')
+            var cs = document.querySelector('meta[name="color-scheme"]')
+            if (cs) cs.setAttribute('content', 'light')
+          } else {
+            document.documentElement.dataset.theme = 'dark'
+          }
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

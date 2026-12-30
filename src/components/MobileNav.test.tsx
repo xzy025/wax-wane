@@ -23,9 +23,10 @@ const sections = [
 ] as const
 
 describe('MobileNav components', () => {
-  it('renders MobileHeader title and triggers language and menu callbacks', async () => {
+  it('renders MobileHeader title and triggers theme, language, and menu callbacks', async () => {
     const user = userEvent.setup()
     const onToggleLanguage = vi.fn()
+    const onToggleTheme = vi.fn()
     const onToggleNav = vi.fn()
     render(
       <MemoryRouter initialEntries={['/market']}>
@@ -33,6 +34,8 @@ describe('MobileNav components', () => {
           title={zh.titles.market}
           language="zh"
           onToggleLanguage={onToggleLanguage}
+          theme="dark"
+          onToggleTheme={onToggleTheme}
           navOpen={false}
           onToggleNav={onToggleNav}
           t={zh as Translation}
@@ -41,6 +44,12 @@ describe('MobileNav components', () => {
     )
 
     expect(screen.getByText('全球行情')).toBeInTheDocument()
+
+    const themeBtn = screen.getByRole('button', { name: '切换浅色模式' })
+    expect(themeBtn).toHaveAttribute('aria-pressed', 'false')
+    await user.click(themeBtn)
+    expect(onToggleTheme).toHaveBeenCalledTimes(1)
+
     await user.click(screen.getByRole('button', { name: zh.language.label }))
     expect(onToggleLanguage).toHaveBeenCalledTimes(1)
 
