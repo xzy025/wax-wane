@@ -23,7 +23,9 @@ function historicalQuality(component: string, quality: NonNullable<AShareData['q
 export function gateAShareForConsumers(
   read: MarketCenterRead<AShareData>,
   nowMs = Date.now(),
+  options?: { forCalculation?: boolean },
 ): AShareData {
+  const forCalculation = options?.forCalculation === true
   const today = todayShanghai(nowMs)
   const tradeDate = read.snapshot?.tradeDate ?? today
   let data = read.data
@@ -49,7 +51,7 @@ export function gateAShareForConsumers(
   ) => {
     const result = verdict(component)
     if (!result.bad) return
-    if (!result.keepHistory) {
+    if (!result.keepHistory || forCalculation) {
       data = clear(data)
       return
     }
@@ -131,6 +133,17 @@ export function gateAShareForConsumers(
   }))
 
   return data
+}
+
+/**
+ * Ladder and sentiment calculations must not consume expired strategy values.
+ * Display reads may still keep a labeled historical reference.
+ */
+export function gateAShareForCalculation(
+  read: MarketCenterRead<AShareData>,
+  nowMs = Date.now(),
+): AShareData {
+  return gateAShareForConsumers(read, nowMs, { forCalculation: true })
 }
 
 export function gateHotListForConsumers(

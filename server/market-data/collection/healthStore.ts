@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { ensureDir, resolveMarketCenterRoot, safeJoin } from './paths'
-import type { DatasetHealthRecord, FailureKind, MarketCenterDataset, SourceHealthRecord } from './types'
+import type { DatasetHealthRecord, FailureKind, MarketCenterDataset, ProviderHealthRecord, SourceHealthRecord } from './types'
 
 function atomicWrite(target: string, body: string): void {
   ensureDir(path.dirname(target))
@@ -30,6 +30,27 @@ function defaultDatasetHealth(dataset: MarketCenterDataset, nowIso: string): Dat
     networkRequested: 0,
     transportMonitored: false,
   }
+}
+
+
+function mergeProviderHealth(
+  current: Record<string, ProviderHealthRecord> | undefined,
+  incoming: Record<string, { requested: number; sent: number; retries: number }> | undefined,
+  failed: boolean,
+): Record<string, ProviderHealthRecord> | undefined {
+  if (!incoming || Object.keys(incoming).length === 0) return current
+  const next: Record<string, ProviderHealthRecord> = { ...(current ?? {}) }
+  for (const [provider, totals] of Object.entries(incoming)) {
+    const prev = next[provider] ?? { provider, requested: 0, sent: 0, retries: 0, errors: 0 }
+    next[provider] = {
+      provider,
+      requested: prev.requested + Math.max(0, totals.requested),
+      sent: prev.sent + Math.max(0, totals.sent),
+      retries: prev.retries + Math.max(0, totals.retries),
+      errors: prev.errors + (failed ? 1 : 0),
+    }
+  }
+  return next
 }
 
 export class MarketCenterHealthStore {
@@ -133,15 +154,22 @@ export class MarketCenterHealthStore {
     failureKind?: FailureKind
     networkRequested?: number
     transportMonitored?: boolean
+    providers?: Record<string, { requested: number; sent: number; retries: number }>
   }): DatasetHealthRecord {
     const current = this.readDataset(input.dataset)
     const monitored = input.transportMonitored === true
+    const providers = mergeProviderHealth(
+      current.providers,
+      monitored ? input.providers : undefined,
+      Boolean(input.failureKind && input.failureKind !== 'none'),
+    )
     const next: DatasetHealthRecord = {
       ...current,
       sent: monitored ? current.sent + Math.max(0, input.sent) : current.sent,
       retries: monitored ? current.retries + Math.max(0, input.retries) : current.retries,
       networkRequested: (current.networkRequested ?? 0) + (monitored ? Math.max(0, input.networkRequested ?? 0) : 0),
       transportMonitored: current.transportMonitored === true || monitored,
+      providers,
     }
     atomicWrite(this.datasetPath(input.dataset), JSON.stringify(next, null, 2))
     this.recordSourceMetrics({

@@ -89,7 +89,7 @@ function applyAShareFreshness(
       const q = nextQuality[key]
       if (!q) continue
       const field = evaluateFieldFreshness(q, snapshot, nowMs, String(key))
-      if (field.expired) {
+      if (field.expired || decision.demoteFromFull) {
         nextQuality[key] = labelHistoricalReference(q, field.reason ?? reason)
         touched = true
         if (key === 'limitUp' || key === 'limitDown' || key === 'breadth' || key === 'promotion') {
@@ -141,7 +141,7 @@ function applyHotListFreshness(
     for (const key of Object.keys(nextStatus) as Array<keyof typeof nextStatus>) {
       const q = nextStatus[key]
       const field = evaluateFieldFreshness(q, snapshot, nowMs, String(key))
-      if (field.expired) {
+      if (field.expired || decision.demoteFromFull) {
         nextStatus[key] = labelHistoricalReference(q, field.reason ?? reason)
         touched = true
       }

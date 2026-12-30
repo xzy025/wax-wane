@@ -75,6 +75,16 @@ export interface DatasetHealthRecord {
   networkRequested?: number
   /** False when transport counters could not be observed. */
   transportMonitored?: boolean
+  /** Per-provider transport totals for this dataset. */
+  providers?: Record<string, ProviderHealthRecord>
+}
+
+export interface ProviderHealthRecord {
+  provider: string
+  requested: number
+  sent: number
+  retries: number
+  errors: number
 }
 
 export interface SourceHealthRecord {

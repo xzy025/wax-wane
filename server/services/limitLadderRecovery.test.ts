@@ -33,7 +33,7 @@ vi.mock('fs', async (importOriginal) => {
 })
 vi.mock('./lhbHistory', () => ({ buildLhbIndex: vi.fn() }))
 vi.mock('./ashare', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./ashare')>(), fetchAShareData: vi.fn(), fetchStockKline: vi.fn(),
+  ...await importOriginal<typeof import('./ashare')>(), ...(() => { const fetchAShareData = vi.fn(); return { fetchAShareData, fetchAShareDataForCalculation: fetchAShareData } })(), fetchStockKline: vi.fn(),
 }))
 vi.mock('./hotlist', () => ({ fetchHotList: vi.fn() }))
 vi.mock('./kaipanla', () => ({ fetchSentiment: vi.fn(), clearSentimentCache: vi.fn() }))

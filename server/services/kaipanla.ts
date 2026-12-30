@@ -8,7 +8,7 @@
 import { createMarketCache, sessionTtl } from '../lib/cache'
 import { fetchWithProxy } from '../lib/llm'
 import type { DataStatus } from '../market-data/dataQuality'
-import { fetchAShareData } from './ashare'
+import { fetchAShareDataForCalculation } from './ashare'
 
 export interface SentimentData {
   date: string
@@ -191,7 +191,7 @@ async function fetchSentimentFresh(): Promise<SentimentData> {
 }
 
 async function deriveSentimentFromAShare(): Promise<SentimentData> {
-  const a = await fetchAShareData()
+  const a = await fetchAShareDataForCalculation()
   if (a.limitUpCount == null || a.limitDownCount == null) {
     throw new Error('A 股涨跌停池不可用')
   }

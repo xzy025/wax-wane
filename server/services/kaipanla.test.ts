@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchWithProxy } from '../lib/llm'
-import { fetchAShareData } from './ashare'
+import { fetchAShareDataForCalculation as fetchAShareData } from './ashare'
 import { clearSentimentCache, fetchSentiment } from './kaipanla'
 
 vi.mock('../lib/llm', () => ({ fetchWithProxy: vi.fn() }))
-vi.mock('./ashare', () => ({ fetchAShareData: vi.fn() }))
+vi.mock('./ashare', () => {
+  const fetchAShareData = vi.fn()
+  return { fetchAShareData, fetchAShareDataForCalculation: fetchAShareData }
+})
 
 const fullPayload = {
   date: '2026-09-09',

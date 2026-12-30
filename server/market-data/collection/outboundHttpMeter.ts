@@ -72,6 +72,20 @@ export function recordOutboundSent(url: string, attempt = 0): void {
   bumpBatch(url, 'sent', attempt)
 }
 
+
+/** Count an East Money outer retry that starts a new fetchWithProxy call. */
+export function recordOutboundRetry(url: string): void {
+  if (!isMarketOutboundHost(url)) return
+  totals.retries += 1
+  const batch = batches.getStore()
+  if (!batch) return
+  batch.retries += 1
+  const provider = providerOf(url)
+  const row = batch.providers[provider] ?? { requested: 0, sent: 0, retries: 0 }
+  row.retries += 1
+  batch.providers[provider] = row
+}
+
 export function snapshotOutboundHttp(): OutboundHttpTotals {
   return { requested: totals.requested, sent: totals.sent, retries: totals.retries }
 }

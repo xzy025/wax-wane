@@ -44,6 +44,7 @@ export function buildMarketHealthReport(nowMs = Date.now()) {
         networkRequested: transportMonitored ? (record.networkRequested ?? 0) : 'unmonitored',
         transportMonitored,
         errors: record.errors,
+        providers: record.providers ?? {},
       },
       source: {
         monitored: source.monitored === true,

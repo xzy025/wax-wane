@@ -29,8 +29,13 @@ export function transportDelta(
   }
 }
 
-export function readBatchTransportTotals(): OutboundHttpTotals | null {
+export function readBatchTransportTotals(): (OutboundHttpTotals & { providers: Record<string, OutboundHttpTotals> }) | null {
   const batch = snapshotCurrentBatch()
   if (!batch) return null
-  return { requested: batch.requested, sent: batch.sent, retries: batch.retries }
+  return {
+    requested: batch.requested,
+    sent: batch.sent,
+    retries: batch.retries,
+    providers: batch.providers,
+  }
 }

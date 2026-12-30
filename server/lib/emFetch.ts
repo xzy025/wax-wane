@@ -11,6 +11,7 @@ import { fetchWithProxy } from './llm'
 import { mergeCollectionAbort } from '../market-data/collection/collectionAbort'
 import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
 import { createFileEmGate, createMemoryEmGate, type EmSharedGate } from './emSharedGate'
+import { recordOutboundRetry } from '../market-data/collection/outboundHttpMeter'
 
 export { withoutEmFetchCache } from './emResponseCache'
 
@@ -407,6 +408,9 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         nextGlobalAt = sentAt + c.globalGapMs
         const timedSignal = withTimeout(signal, timeoutMs)
         const sent = meter.sent(url, attempt)
+        // fetchWithProxy starts its own send counter at 0, so an outer emFetch retry
+        // would otherwise be recorded as a first send and the retry would be lost.
+        if (attempt > 0) recordOutboundRetry(url)
         let res: Response
         try {
           res = await d.fetchImpl(url, { ...rest, signal: timedSignal })

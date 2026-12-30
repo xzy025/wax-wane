@@ -24,7 +24,7 @@ import {
 import { buildPointInTimeEvidence, type PointInTimeEvidence } from '../market-data/pointInTime'
 import { getMarketCenterMode } from '../market-data/collection/mode'
 import { readLatestAShare } from '../market-data/collection/reader'
-import { gateAShareForConsumers } from '../market-data/collection/strategyGate'
+import { gateAShareForCalculation, gateAShareForConsumers } from '../market-data/collection/strategyGate'
 import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 // hq.sinajs.cn responds in GBK; decoding it as UTF-8 turns stock names into mojibake.
@@ -1796,6 +1796,16 @@ export async function collectAShareDataFresh(options?: { signal?: AbortSignal })
   return fetchAShareDataFresh()
 }
 
+
+/** Local-mode read for ladder/sentiment calculations. Expired strategy fields are cleared. */
+export async function fetchAShareDataForCalculation(): Promise<AShareData> {
+  const mode = getMarketCenterMode()
+  if (mode === 'local') {
+    return gateAShareForCalculation(readLatestAShare({ allowEmpty: true }))
+  }
+  return fetchAShareData()
+}
+
 export async function fetchAShareData(): Promise<AShareData> {
   const mode = getMarketCenterMode()
   if (mode === 'local') {
@@ -1902,11 +1912,22 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
         )
         : unavailableComponent('volume', 'eastmoney+sina', volumeError, { asOf, receivedAt }),
   }
+  quality.volumeHistory = keptVolume
+    ? staleSourceQuality('volumeHistory', previous?.quality.volumeHistory?.source ?? previous?.quality.volume.source ?? 'eastmoney', previous?.quality.volumeHistory ?? previous?.quality.volume, volumeError)
+    : volume
+      ? component('volumeHistory', volume.source, volume.source === 'eastmoney' ? 'full' : 'degraded', volume.warnings, volume.derived)
+      : unavailableComponent('volumeHistory', 'eastmoney+sina', volumeError, { asOf, receivedAt })
   const totalTurnoverParts = ['000001', '399001'].map((code) => breadth.indices.find((index) => index.code === code)?.turnover)
   const freshTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
     ? totalTurnoverParts.reduce((sum, value) => sum + value, 0)
     : null
+  const carriedTurnover = freshTurnover == null && keptVolume && previous?.totalTurnover != null
   const totalTurnover = freshTurnover == null && keptVolume ? previous?.totalTurnover ?? null : freshTurnover
+  quality.totalTurnover = freshTurnover != null
+    ? component('totalTurnover', breadth.source, breadth.source === 'sina' ? 'degraded' : 'full')
+    : carriedTurnover
+      ? staleSourceQuality('totalTurnover', previous?.quality.totalTurnover?.source ?? previous?.quality.volume.source ?? 'eastmoney', previous?.quality.totalTurnover ?? previous?.quality.volume, 'live turnover unavailable; previous turnover kept')
+      : unavailableComponent('totalTurnover', breadth.source || 'eastmoney', 'live turnover unavailable', { asOf, receivedAt })
 
   const data: AShareData = {
     indices: breadth.indices,

@@ -77,12 +77,12 @@ function batchDelta(
   usingInjectedCollector: boolean,
   transportBefore: ReturnType<typeof readEmTransportTotals>,
 ) {
-  if (usingInjectedCollector) return { monitored: false, requested: 0, sent: 0, retries: 0 }
+  if (usingInjectedCollector) return { monitored: false, requested: 0, sent: 0, retries: 0, providers: {} }
   const batch = readBatchTransportTotals()
   if (batch) {
-    return { monitored: true, requested: batch.requested, sent: batch.sent, retries: batch.retries }
+    return { monitored: true, requested: batch.requested, sent: batch.sent, retries: batch.retries, providers: batch.providers }
   }
-  return transportDelta(transportBefore, readEmTransportTotals())
+  return { ...transportDelta(transportBefore, readEmTransportTotals()), providers: {} }
 }
 
 export async function collectMarketCenterDataset(
@@ -160,6 +160,7 @@ export async function collectMarketCenterDataset(
         durationMs: Date.now() - metricsStarted,
         at: pointer.publishedAt,
         transportMonitored: !usingInjectedCollector && delta.monitored,
+        providers: delta.providers,
       })
       return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
     }
@@ -185,6 +186,7 @@ export async function collectMarketCenterDataset(
       durationMs: Date.now() - metricsStarted,
       at: pointer.publishedAt,
       transportMonitored: !usingInjectedCollector && delta.monitored,
+      providers: delta.providers,
     })
     return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
     } catch (err) {
@@ -205,6 +207,7 @@ export async function collectMarketCenterDataset(
       durationMs: Date.now() - metricsStarted,
       transportMonitored: !usingInjectedCollector && delta.monitored,
       failureKind: classified.kind,
+      providers: delta.providers,
     })
     return {
       ok: false,
