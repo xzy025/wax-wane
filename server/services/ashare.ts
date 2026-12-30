@@ -1832,7 +1832,8 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
   // NOTE: highs analysis (per-stock kline scan) is intentionally NOT here — it is
   // slow and lives behind its own /api/highs endpoint so it can never delay or
   // time out the core market data below.
-  const sessions = recentPoolDates(todayShanghai())
+  const targetDate = todayShanghai()
+  const sessions = recentPoolDates(targetDate)
   const currentPool = fetchLimitPoolWithFallback('up', sessions.current)
   const [breadthResult, limitUpResult, limitDownResult, promoResult, volumeResult] = await Promise.allSettled([
     fetchIndicesAndBreadth(),
@@ -1917,17 +1918,27 @@ async function fetchAShareDataFresh(): Promise<AShareData> {
     : volume
       ? component('volumeHistory', volume.source, volume.source === 'eastmoney' ? 'full' : 'degraded', volume.warnings, volume.derived)
       : unavailableComponent('volumeHistory', 'eastmoney+sina', volumeError, { asOf, receivedAt })
-  const totalTurnoverParts = ['000001', '399001'].map((code) => breadth.indices.find((index) => index.code === code)?.turnover)
-  const freshTurnover = totalTurnoverParts.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
-    ? totalTurnoverParts.reduce((sum, value) => sum + value, 0)
-    : null
-  const carriedTurnover = freshTurnover == null && keptVolume && previous?.totalTurnover != null
-  const totalTurnover = freshTurnover == null && keptVolume ? previous?.totalTurnover ?? null : freshTurnover
-  quality.totalTurnover = freshTurnover != null
-    ? component('totalTurnover', breadth.source, breadth.source === 'sina' ? 'degraded' : 'full')
-    : carriedTurnover
-      ? staleSourceQuality('totalTurnover', previous?.quality.totalTurnover?.source ?? previous?.quality.volume.source ?? 'eastmoney', previous?.quality.totalTurnover ?? previous?.quality.volume, 'live turnover unavailable; previous turnover kept')
-      : unavailableComponent('totalTurnover', breadth.source || 'eastmoney', 'live turnover unavailable', { asOf, receivedAt })
+  // A pre-open quote may still describe yesterday. Only the two contributing
+  // indices determine the observation date, never the request or volume history.
+  const sh = breadth.indices.find((index) => index.code === '000001')
+  const sz = breadth.indices.find((index) => index.code === '399001')
+  const turnoverDate = sh?.dataAsOf && sh.dataAsOf === sz?.dataAsOf ? sh.dataAsOf : null
+  const previousQuality = previous?.quality.totalTurnover
+  let totalTurnover: number | null = null
+  if (sh && sz && turnoverDate === targetDate && Number.isFinite(sh.turnover) && Number.isFinite(sz.turnover)) {
+    totalTurnover = sh.turnover + sz.turnover
+    quality.totalTurnover = createComponentQuality('totalTurnover', {
+      source: breadth.source, status: breadth.source === 'sina' ? 'degraded' : 'full',
+      asOf: turnoverDate, receivedAt: breadth.receivedAt, derived: true,
+    })
+  } else if (previous?.totalTurnover != null && previousQuality?.asOf === targetDate) {
+    totalTurnover = previous.totalTurnover
+    quality.totalTurnover = staleSourceQuality('totalTurnover', previousQuality.source, previousQuality,
+      'live turnover unavailable; previous same-day turnover kept')
+  } else {
+    quality.totalTurnover = unavailableComponent('totalTurnover', breadth.source,
+      '沪深指数成交额缺失或行情日期与目标交易日不一致', { asOf: turnoverDate, receivedAt: breadth.receivedAt })
+  }
 
   const data: AShareData = {
     indices: breadth.indices,

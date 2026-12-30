@@ -10,9 +10,13 @@ import { clearRotationTempoCache, fetchRotationTempo, readRotationTempoArchive }
 import { clearRotationCache, getBoardBars } from './rotation'
 import { latestMarketArchive, readMarketArchive, writeMarketArchive } from './marketArchiveStore'
 import { validSettlementArchive } from './settlementQuality'
+import { createComponentQuality } from '../market-data/dataQuality'
+import { emptyAShareWaiting } from '../market-data/collection/reader'
+import { publishAShareSnapshot } from '../market-data/collection/publisher'
+import { resetMarketCenterModeCache } from '../market-data/collection/mode'
 
 const mocks = vi.hoisted(() => ({
-  root: '', quotes: vi.fn(), bars: vi.fn(), sectors: vi.fn(), llm: vi.fn(), lhb: vi.fn(),
+  root: '', quotes: vi.fn(), bars: vi.fn(), sectors: vi.fn(), llm: vi.fn(), configured: vi.fn(() => false), lhb: vi.fn(),
 }))
 // Actual service aggregation, cache boundaries, file readers and writers. Only
 // the external data/LLM edges and archive directory are replaced.
@@ -21,7 +25,7 @@ vi.mock('./marketArchiveStore', async (original) => ({
   get MARKET_ARCHIVE_ROOT() { return mocks.root },
 }))
 vi.mock('../lib/emFetch', () => ({ emFetch: async () => { throw new Error('network forbidden') } }))
-vi.mock('./ashare', () => ({ fetchAShareData: mocks.quotes, fetchIndexKline: mocks.bars }))
+vi.mock('./ashare', () => ({ fetchAShareDataForCalculation: mocks.quotes, fetchIndexKline: mocks.bars }))
 vi.mock('./emQuotes', () => ({ fetchIndexQuotes: async () => [] }))
 vi.mock('./us', () => ({ fetchUSData: async () => null }))
 vi.mock('./hk', () => ({ fetchHKData: async () => null }))
@@ -45,7 +49,7 @@ vi.mock('./quicktinyRotation', async (original) => ({
 vi.mock('./kplThemes', () => ({ isKplThemesEnabled: () => false }))
 vi.mock('./fundFlow', () => ({ fetchBoardInflow: async () => new Map() }))
 vi.mock('../strategy/loader', () => ({ getStrategy: () => null }))
-vi.mock('../lib/llmComplete', () => ({ isLLMConfigured: () => false, llmComplete: mocks.llm }))
+vi.mock('../lib/llmComplete', () => ({ isLLMConfigured: mocks.configured, llmComplete: mocks.llm }))
 
 const date = '2026-09-07'
 const dates = ['2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02', '2026-09-03', '2026-09-04', date]
@@ -65,6 +69,8 @@ beforeEach(() => {
   setTradingCalendarForTests({ source: 'exchange-fixture', version: 'fixture-v1',
     isKnownDate: () => true, isTradingDay: (d) => dates.includes(d) })
   mocks.root = mkdtempSync(join(tmpdir(), 'market-capture-'))
+  mocks.llm.mockReset()
+  mocks.configured.mockReset()
   mocks.lhb.mockReset().mockResolvedValue(null)
   mocks.quotes.mockReset().mockImplementation(async () => quotes(Date.now() < +at('15:00:00') ? '10:00:00' : '15:00:03'))
   mocks.bars.mockReset().mockImplementation(async () =>
@@ -82,6 +88,7 @@ afterEach(() => {
   rmSync(mocks.root, { recursive: true, force: true })
   setTradingCalendarForTests(null)
   vi.unstubAllEnvs()
+  resetMarketCenterModeCache()
   vi.useRealTimers()
 })
 
@@ -106,6 +113,73 @@ describe('Shanghai preview and formal settlement', () => {
     }
     expect(readRotationTempoArchive(date)).toMatchObject({ archiveStage: 'settled', fromArchive: true })
     expect(closed[0].ashare?.indices[0].quoteTime).toBe('15:00:03')
+  })
+
+  it('omits morning fallback values from both the settled review on disk and its actual LLM input', async () => {
+    vi.stubEnv('MARKET_CENTER_ROOT', join(mocks.root, 'center'))
+    vi.stubEnv('MARKET_CENTER_MODE', 'local')
+    resetMarketCenterModeCache()
+    const ashare = await vi.importActual<typeof import('./ashare')>('./ashare')
+    const quality = (component: string) => createComponentQuality(component, {
+      source: 'tencent', asOf: date, status: 'full', receivedAt: new Date().toISOString(),
+    })
+    const morning = emptyAShareWaiting()
+    morning.limitUpCount = 1
+    morning.limitUpStocks = [{
+      code: '600001', name: '样本', price: 10, changePct: 10, turnoverRate: 1, amount: 1,
+      firstTime: '09:35', lastTime: '09:35', openCount: 0, consecutiveDays: 1, industry: '行业',
+    }]
+    morning.quality.limitUp = quality('limitUp')
+    morning.totalTurnover = 2e12
+    morning.quality.totalTurnover = quality('totalTurnover')
+    morning.quality.volume = quality('volume')
+    publishAShareSnapshot(morning, Date.now())
+
+    vi.setSystemTime(at('15:30:00'))
+    const close = emptyAShareWaiting()
+    close.indices = quotes().indices.map(q => ({
+      ...q, changeAmt: 0, volume: 1, turnover: 1, high: 100, low: 100, open: 100, prevClose: 100,
+    }))
+    close.quality.indices = quality('indices')
+    close.limitDownCount = 0
+    close.limitDownStocks = []
+    close.quality.limitDown = quality('limitDown')
+    close.advance = 1500
+    close.decline = 2500
+    close.quality.breadth = quality('breadth')
+    publishAShareSnapshot(close, Date.now())
+    expect(await ashare.fetchAShareData()).toMatchObject({ limitUpCount: 1, totalTurnover: 2e12 })
+    mocks.quotes.mockImplementationOnce(ashare.fetchAShareDataForCalculation)
+    mocks.configured.mockReturnValueOnce(true)
+    mocks.llm.mockResolvedValueOnce({ text: '模拟复盘' })
+    const daily = await fetchDailyReview()
+    const verified = { limitUp: null, limitDown: 0, totalTurnover: null, advance: 1500, decline: 2500 }
+    expect(daily).toMatchObject({ archiveStage: 'settled', ashare: verified })
+    expect(JSON.parse(readFileSync(path('review'), 'utf8')).ashare).toMatchObject(verified)
+    const prompt = mocks.llm.mock.lastCall?.[0]
+    expect(prompt).toContain('跌停 0')
+    expect(prompt).toContain('上涨 1500 / 下跌 2500')
+    expect(prompt).not.toMatch(/涨停|两市成交|null|undefined/)
+  })
+
+  it('checks individual observations before dropping diagnostics from non-local review inputs', async () => {
+    vi.setSystemTime(at('15:30:00'))
+    const data = quotes()
+    const fresh = data.quality.indices
+    mocks.quotes.mockResolvedValueOnce({
+      ...data, advance: 1400, decline: 2400, limitUpCount: 77, limitDownCount: 3, totalTurnover: 1e12,
+      quality: {
+        ...data.quality,
+        limitUp: { ...fresh, receivedAt: at('14:59:59').toISOString() },
+        limitDown: { ...fresh, stale: true },
+        breadth: { ...fresh, asOf: '2026-09-04' },
+        totalTurnover: fresh,
+      },
+    })
+    expect(await fetchDailyReview()).toMatchObject({
+      archiveStage: 'settled',
+      ashare: { limitUp: null, limitDown: null, advance: null, decline: null, totalTurnover: 1e12 },
+    })
   })
 
   it('does not promote an in-flight preview that finishes after a valid close', async () => {

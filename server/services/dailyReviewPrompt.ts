@@ -82,13 +82,17 @@ export function buildReviewFacts(d: DailyReviewData): string {
     if (d.ashare.totalTurnover != null && d.ashare.totalTurnover > 0) {
       parts.push(`两市成交 ${fmtTurnover(d.ashare.totalTurnover)}`)
     }
-    if (
-      d.ashare.advance != null &&
-      d.ashare.decline != null &&
-      d.ashare.advance + d.ashare.decline > 0
-    ) {
-      parts.push(`涨停 ${d.ashare.limitUp} 跌停 ${d.ashare.limitDown}`, `上涨 ${d.ashare.advance} / 下跌 ${d.ashare.decline}`)
-    }
+    const { limitUp, limitDown, advance, decline } = d.ashare
+    const limits = [
+      limitUp == null ? '' : `涨停 ${limitUp}`,
+      limitDown == null ? '' : `跌停 ${limitDown}`,
+    ].filter(Boolean)
+    if (limits.length) parts.push(limits.join(' '))
+    const breadth = [
+      advance == null ? '' : `上涨 ${advance}`,
+      decline == null ? '' : `下跌 ${decline}`,
+    ].filter(Boolean)
+    if (breadth.length && (advance ?? 0) + (decline ?? 0) > 0) parts.push(breadth.join(' / '))
     secs.push(`【A股】${parts.join(';')}`)
   }
 

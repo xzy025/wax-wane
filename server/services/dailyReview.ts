@@ -12,7 +12,8 @@ import { fetchUSData } from './us'
 import { fetchHKData } from './hk'
 import { fetchNewsFeed } from './news'
 import { fetchDragonTiger } from './moneyflow'
-import { fetchAShareData } from './ashare'
+import { fetchAShareDataForCalculation } from './ashare'
+import type { DataComponentQuality } from '../market-data/dataQuality'
 import { captureMetadata, captureTime, inSettlementWindow, type MarketCapture } from './settlementClock'
 import { SETTLEMENT_ARCHIVE_START_MINUTES } from './settlementArchiveRetry'
 import { classifyCapture } from './settlementQuality'
@@ -155,7 +156,7 @@ async function computeDailyReview(): Promise<DailyReviewData> {
     fetchNewsFeed(),
     fetchDragonTiger(undefined, 1),
     fetchMacroCalendar(),
-    fetchAShareData(),
+    fetchAShareDataForCalculation(),
     fetchMarketStructure(),
     Promise.resolve(getStrategy()?.panels?.fetchReboundSection?.() ?? null),
   ])
@@ -203,14 +204,25 @@ async function computeDailyReview(): Promise<DailyReviewData> {
   const calData = val(cal) ?? { asof, events: builtinCalendar(asof, 7).filter(isImportant), source: 'builtin' as const }
 
   const ash = val(ashare)
+  // Validate each optional observation before discarding its diagnostics. In
+  // particular a settled index cannot vouch for a cached intraday limit pool.
+  const settlement = inSettlementWindow(startedAt)
+  const earliest = Date.parse(asof + (settlement ? 'T15:00:00+08:00' : 'T00:00:00+08:00'))
+  const now = Date.now()
+  const fact = (value: number | null, q?: DataComponentQuality): number | null => {
+    if (value == null || !Number.isFinite(value) || value < 0 || !q || q.stale || q.asOf !== asof) return null
+    if (q.status !== 'full' && !(q.status === 'empty' && value === 0) && !(q.status === 'degraded' && !settlement)) return null
+    const receivedAt = captureTime(q.receivedAt)
+    return receivedAt >= earliest && receivedAt <= now ? value : null
+  }
   const ashareSec: DailyReviewData['ashare'] = ash
     ? {
         indices: ash.indices.map((q) => ({ ...toQuote(q), dataAsOf: q.dataAsOf, quoteTime: q.quoteTime })),
-        totalTurnover: ash.totalTurnover,
-        limitUp: ash.limitUpCount,
-        limitDown: ash.limitDownCount,
-        advance: ash.advance,
-        decline: ash.decline,
+        totalTurnover: fact(ash.totalTurnover, ash.quality.totalTurnover),
+        limitUp: fact(ash.limitUpCount, ash.quality.limitUp),
+        limitDown: fact(ash.limitDownCount, ash.quality.limitDown),
+        advance: fact(ash.advance, ash.quality.breadth),
+        decline: fact(ash.decline, ash.quality.breadth),
       }
     : null
 

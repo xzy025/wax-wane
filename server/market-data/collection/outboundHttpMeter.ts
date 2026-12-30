@@ -9,10 +9,15 @@ export interface OutboundHttpTotals {
   retries: number
 }
 
+export interface ProviderTransportTotals extends OutboundHttpTotals {
+  completed: number
+  errors: number
+}
+
 export interface BatchTransportTotals extends OutboundHttpTotals {
   batchId: string
   dataset: string
-  providers: Record<string, OutboundHttpTotals>
+  providers: Record<string, ProviderTransportTotals>
 }
 
 let totals: OutboundHttpTotals = { requested: 0, sent: 0, retries: 0 }
@@ -21,7 +26,7 @@ const batches = new AsyncLocalStorage<BatchTransportTotals>()
 export function isMarketOutboundHost(url: string): boolean {
   try {
     const hostname = new URL(url).hostname
-    const domains = ['eastmoney.com', 'sinajs.cn', 'sina.com.cn', 'gtimg.cn', 'finance.qq.com', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn', '10jqka.com.cn']
+    const domains = ['eastmoney.com', 'dfcfw.com', 'sinajs.cn', 'sina.com.cn', 'gtimg.cn', 'finance.qq.com', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn', '10jqka.com.cn']
     return domains.some((domain) => hostname === domain || hostname.endsWith('.' + domain))
   } catch {
     return /eastmoney|sina|gtimg|qq\.com|longhuvip|sse\.com|szse|10jqka/i.test(url)
@@ -32,7 +37,7 @@ export function providerOf(url: string): string {
   try {
     const hostname = new URL(url).hostname
     if (hostname === '10jqka.com.cn' || hostname.endsWith('.10jqka.com.cn')) return 'ths'
-    if (hostname.includes('eastmoney')) return 'eastmoney'
+    if (hostname.includes('eastmoney') || hostname.endsWith('.dfcfw.com') || hostname === 'dfcfw.com') return 'eastmoney'
     if (hostname.includes('sina')) return 'sina'
     if (hostname.includes('gtimg') || hostname.includes('qq.com')) return 'tencent'
     return hostname
@@ -54,7 +59,7 @@ function bumpBatch(url: string, kind: 'requested' | 'sent', attempt = 0) {
   if (!batch) return
   bump(batch, kind, attempt)
   const provider = providerOf(url)
-  const row = batch.providers[provider] ?? { requested: 0, sent: 0, retries: 0 }
+  const row = batch.providers[provider] ?? { requested: 0, sent: 0, retries: 0, completed: 0, errors: 0 }
   bump(row, kind, attempt)
   batch.providers[provider] = row
 }
@@ -81,9 +86,23 @@ export function recordOutboundRetry(url: string): void {
   if (!batch) return
   batch.retries += 1
   const provider = providerOf(url)
-  const row = batch.providers[provider] ?? { requested: 0, sent: 0, retries: 0 }
+  const row = batch.providers[provider] ?? { requested: 0, sent: 0, retries: 0, completed: 0, errors: 0 }
   row.retries += 1
   batch.providers[provider] = row
+}
+
+/** One terminal result per logical request, including all transport retries. */
+export function recordProviderOutcome(url: string, ok: boolean): void {
+  const row = batches.getStore()?.providers[providerOf(url)]
+  if (!row) return
+  row.completed += 1
+  if (!ok) row.errors += 1
+}
+
+/** A successful HTTP exchange can still fail provider payload validation. */
+export function recordProviderPayloadError(url: string): void {
+  const row = batches.getStore()?.providers[providerOf(url)]
+  if (row) row.errors += 1
 }
 
 export function snapshotOutboundHttp(): OutboundHttpTotals {

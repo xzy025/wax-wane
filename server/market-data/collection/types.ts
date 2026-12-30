@@ -80,6 +80,7 @@ export interface DatasetHealthRecord {
 }
 
 export interface ProviderHealthRecord {
+  errorsMonitored?: boolean
   provider: string
   requested: number
   sent: number

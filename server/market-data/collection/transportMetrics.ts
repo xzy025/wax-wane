@@ -1,4 +1,4 @@
-import { snapshotCurrentBatch, snapshotOutboundHttp, type OutboundHttpTotals } from './outboundHttpMeter'
+import { snapshotCurrentBatch, snapshotOutboundHttp, type OutboundHttpTotals, type ProviderTransportTotals } from './outboundHttpMeter'
 
 export type TransportTotals = OutboundHttpTotals
 
@@ -29,7 +29,7 @@ export function transportDelta(
   }
 }
 
-export function readBatchTransportTotals(): (OutboundHttpTotals & { providers: Record<string, OutboundHttpTotals> }) | null {
+export function readBatchTransportTotals(): (OutboundHttpTotals & { providers: Record<string, ProviderTransportTotals> }) | null {
   const batch = snapshotCurrentBatch()
   if (!batch) return null
   return {

@@ -38,6 +38,13 @@ export function gateAShareForConsumers(
     if (crossDay || !fieldAsOfOk(q.asOf, today)) {
       return { bad: true, keepHistory: false, reason: 'strategy field rejected for tradeDate/freshness' }
     }
+    if (forCalculation) {
+      const received = Date.parse(q.receivedAt ?? '')
+      if (read.stale || q.status === 'unavailable' || !Number.isFinite(received) ||
+          received > nowMs || todayShanghai(received) !== today) {
+        return { bad: true, keepHistory: false, reason: 'unverified calculation input' }
+      }
+    }
     const field = evaluateFieldFreshness(q, snapshot, nowMs, String(component))
     if (field.expired || q.stale || q.status === 'stale') {
       return { bad: true, keepHistory: true, reason: field.reason ?? 'stale strategy field' }
@@ -132,6 +139,15 @@ export function gateAShareForConsumers(
     },
   }))
 
+  // MCP indices are returned without quality metadata. Never expose a rejected
+  // observation as a live quote. Older snapshots may lack turnover diagnostics.
+  if (forCalculation) {
+    if (verdict('indices').bad) data = { ...data, indices: [] }
+    // Snapshots from older writers could stamp yesterday's sum with today's date.
+    const datesMatch = ['000001', '399001'].every(code =>
+      read.data.indices.find(index => index.code === code)?.dataAsOf === today)
+    if (!datesMatch || verdict('totalTurnover').bad) data = { ...data, totalTurnover: null }
+  }
   return data
 }
 

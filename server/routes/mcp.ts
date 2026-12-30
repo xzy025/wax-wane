@@ -2,7 +2,7 @@
 // stock kline/fundamentals/news, web search, news feed, macro, RAG, GraphRAG.
 import { Router } from 'express'
 import {
-  fetchAShareData,
+  fetchAShareDataForCalculation,
   fetchStockQuote,
   fetchIndexTrends,
   fetchStockKline,
@@ -133,7 +133,7 @@ router.get('/api/web/search', async (req, res) => {
 
 router.get('/api/mcp/ashare/breadth', async (_req, res) => {
   try {
-    const data = await fetchAShareData()
+    const data = await fetchAShareDataForCalculation()
     res.json({
       advance: data.advance,
       decline: data.decline,
@@ -163,7 +163,7 @@ router.get('/api/mcp/ashare/limit-pool', async (req, res) => {
     return
   }
   try {
-    const data = await fetchAShareData()
+    const data = await fetchAShareDataForCalculation()
     const stocks = direction === 'up' ? data.limitUpStocks : data.limitDownStocks
     const count = direction === 'up' ? data.limitUpCount : data.limitDownCount
     const quality = direction === 'up' ? data.quality.limitUp : data.quality.limitDown
@@ -176,7 +176,7 @@ router.get('/api/mcp/ashare/limit-pool', async (req, res) => {
 
 router.get('/api/mcp/ashare/indices', async (_req, res) => {
   try {
-    const data = await fetchAShareData()
+    const data = await fetchAShareDataForCalculation()
     res.json(data.indices)
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'

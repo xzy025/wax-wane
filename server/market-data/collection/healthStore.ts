@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { ensureDir, resolveMarketCenterRoot, safeJoin } from './paths'
+import type { ProviderTransportTotals } from './outboundHttpMeter'
 import type { DatasetHealthRecord, FailureKind, MarketCenterDataset, ProviderHealthRecord, SourceHealthRecord } from './types'
 
 function atomicWrite(target: string, body: string): void {
@@ -33,10 +34,11 @@ function defaultDatasetHealth(dataset: MarketCenterDataset, nowIso: string): Dat
 }
 
 
+type ProviderCounts = Omit<ProviderTransportTotals, 'errors' | 'completed'> & Partial<Pick<ProviderTransportTotals, 'errors' | 'completed'>>
+
 function mergeProviderHealth(
   current: Record<string, ProviderHealthRecord> | undefined,
-  incoming: Record<string, { requested: number; sent: number; retries: number }> | undefined,
-  failed: boolean,
+  incoming: Record<string, ProviderCounts> | undefined,
 ): Record<string, ProviderHealthRecord> | undefined {
   if (!incoming || Object.keys(incoming).length === 0) return current
   const next: Record<string, ProviderHealthRecord> = { ...(current ?? {}) }
@@ -47,7 +49,8 @@ function mergeProviderHealth(
       requested: prev.requested + Math.max(0, totals.requested),
       sent: prev.sent + Math.max(0, totals.sent),
       retries: prev.retries + Math.max(0, totals.retries),
-      errors: prev.errors + (failed ? 1 : 0),
+      errors: (prev.errorsMonitored == null ? 0 : prev.errors) + Math.max(0, totals.errors ?? 0),
+      errorsMonitored: totals.errors != null && totals.completed === totals.requested,
     }
   }
   return next
@@ -154,14 +157,13 @@ export class MarketCenterHealthStore {
     failureKind?: FailureKind
     networkRequested?: number
     transportMonitored?: boolean
-    providers?: Record<string, { requested: number; sent: number; retries: number }>
+    providers?: Record<string, ProviderCounts>
   }): DatasetHealthRecord {
     const current = this.readDataset(input.dataset)
     const monitored = input.transportMonitored === true
     const providers = mergeProviderHealth(
       current.providers,
       monitored ? input.providers : undefined,
-      Boolean(input.failureKind && input.failureKind !== 'none'),
     )
     const next: DatasetHealthRecord = {
       ...current,

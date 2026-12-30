@@ -4,7 +4,7 @@
 import { SocksProxyAgent } from 'socks-proxy-agent'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import fetch from 'node-fetch'
-import { recordOutboundRequested, recordOutboundSent, isMarketOutboundHost } from '../market-data/collection/outboundHttpMeter'
+import { recordOutboundRequested, recordOutboundSent, recordProviderOutcome, isMarketOutboundHost } from '../market-data/collection/outboundHttpMeter'
 
 // ── Proxy ──────────────────────────────────────────────────
 // Route configured external and market-data APIs through the SOCKS proxy.
@@ -68,7 +68,22 @@ function getProxyAgent(): SocksProxyAgent | undefined {
   return proxyAgent
 }
 
-export async function fetchWithProxy(url: string, options: any = {}): Promise<FetchResponse> {
+export async function fetchWithProxy(url: string, options: any = {}, emAttempt?: number): Promise<FetchResponse> {
+  const marketOutbound = isMarketOutboundHost(url)
+  if (marketOutbound && !emAttempt) recordOutboundRequested(url)
+  // emFetch observes the final result after its outer retry loop.
+  if (!marketOutbound || emAttempt != null) return sendWithProxy(url, options, marketOutbound)
+  let ok = false
+  try {
+    const response = await sendWithProxy(url, options, marketOutbound)
+    ok = response.ok
+    return response
+  } finally {
+    recordProviderOutcome(url, ok)
+  }
+}
+
+async function sendWithProxy(url: string, options: Parameters<typeof fetchWithProxy>[1], marketOutbound: boolean): Promise<FetchResponse> {
   try {
     const { mergeCollectionAbort } = await import('../market-data/collection/collectionAbort')
     const merged = mergeCollectionAbort(options?.signal)
@@ -76,8 +91,6 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
   } catch {
     // collection abort helper unavailable during early boot
   }
-  const marketOutbound = isMarketOutboundHost(url)
-  if (marketOutbound) recordOutboundRequested(url)
   let sendAttempt = 0
   const trackedFetch = async (target: string, init?: any): Promise<FetchResponse> => {
     if (marketOutbound) {

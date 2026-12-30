@@ -11,7 +11,7 @@ import { fetchWithProxy } from './llm'
 import { mergeCollectionAbort } from '../market-data/collection/collectionAbort'
 import { createEmResponseCache, type EmRequestCache } from './emResponseCache'
 import { createFileEmGate, createMemoryEmGate, type EmSharedGate } from './emSharedGate'
-import { recordOutboundRetry } from '../market-data/collection/outboundHttpMeter'
+import { recordOutboundRetry, recordProviderOutcome } from '../market-data/collection/outboundHttpMeter'
 
 export { withoutEmFetchCache } from './emResponseCache'
 
@@ -163,7 +163,7 @@ interface ClassState {
 }
 
 export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFetchDeps>) {
-  const d: EmFetchDeps = {
+  const d: Omit<EmFetchDeps, 'fetchImpl'> = {
     now: () => Date.now(),
     sleep: async (ms, signal) => {
       try {
@@ -174,13 +174,11 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
       }
     },
     random: () => Math.random(),
-    fetchImpl: ((input, init) =>
-      fetchWithProxy(
-        input instanceof Request ? input.url : String(input),
-        init,
-      ) as unknown as Promise<Response>) as typeof fetch,
     ...deps,
   }
+  const send = (url: string, init: RequestInit, attempt?: number) => deps?.fetchImpl
+    ? deps.fetchImpl(url, init)
+    : fetchWithProxy(url, init, attempt) as unknown as Promise<Response>
   const gate = d.gate ?? createMemoryEmGate()
   // 惰性读 env:lib 模块在 index.ts 的 dotenv.config() 之前求值,模块作用域读 env 会漏 .env
   let config: EmFetchConfig | null = null
@@ -353,7 +351,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     const cls = classifyEmHost(url)
     if (!cls) {
       // 非东财域直通:不记账、不强加超时(调用方给了 timeoutMs 才补)
-      return d.fetchImpl(url, {
+      return send(url, {
         ...rest,
         signal: timeoutMs ? withTimeout(signal, timeoutMs) : signal,
       })
@@ -361,9 +359,18 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     const c = getConfig()
     const actualTimeoutMs = timeoutMs ?? c.defaultTimeoutMs
     meter.requested(url)
-    return cache.get(url, { ...rest, signal }, actualTimeoutMs, c.cacheTtlMs, (capture) =>
-      fetchUncached(url, cls, rest, signal, actualTimeoutMs, capture),
-    )
+    return cache.get(url, { ...rest, signal }, actualTimeoutMs, c.cacheTtlMs, async (capture) => {
+      let started = false
+      let ok = false
+      try {
+        const response = await fetchUncached(url, cls, rest, signal, actualTimeoutMs, () => { started = true }, capture)
+        ok = response.ok
+        return response
+      } finally {
+        // Local admission failures and cache hits cannot establish a provider outcome.
+        if (started) recordProviderOutcome(url, ok)
+      }
+    })
   }
 
   async function fetchUncached(
@@ -372,6 +379,7 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
     rest: RequestInit,
     signal: AbortSignal | null | undefined,
     timeoutMs: number,
+    markStarted: () => void,
     capture?: (res: Response) => Promise<Response>,
   ): Promise<Response> {
     const c = getConfig()
@@ -413,7 +421,8 @@ export function createEmFetch(cfg?: Partial<EmFetchConfig>, deps?: Partial<EmFet
         if (attempt > 0) recordOutboundRetry(url)
         let res: Response
         try {
-          res = await d.fetchImpl(url, { ...rest, signal: timedSignal })
+          markStarted()
+          res = await send(url, { ...rest, signal: timedSignal }, attempt)
         } catch (err) {
           sent.transportErrors++
           throw err

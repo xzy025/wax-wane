@@ -11,6 +11,7 @@ import { staleSourceQuality } from '../lib/lastGood'
 import { fetchThsWebHotList } from '../market-data/providers/ths/web'
 import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
+import { recordProviderPayloadError } from '../market-data/collection/outboundHttpMeter'
 import { getMarketCenterMode } from '../market-data/collection/mode'
 import { readLatestHotList } from '../market-data/collection/reader'
 import { gateHotListForConsumers } from '../market-data/collection/strategyGate'
@@ -101,9 +102,9 @@ interface EastMoneyHotResult {
 }
 
 export async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
+  const url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
+  let validatingRanking = false
   try {
-    // Step 1: Get hot stock codes
-    const url = 'https://emappdata.eastmoney.com/stockrank/getAllCurrentList'
     const res = await emFetch(url, {
       method: 'POST',
       headers: { ...EM_HEADERS, 'Content-Type': 'application/json' },
@@ -114,6 +115,7 @@ export async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
       console.warn('[HotList] EastMoney step1 (getAllCurrentList) HTTP', res.status)
       throw new Error(`EastMoney HTTP ${res.status}`)
     }
+    validatingRanking = true
     const json = await res.json() as { data?: Array<{ sc?: string }> }
     if (!json.data?.length) {
       console.warn('[HotList] EastMoney step1 returned no data')
@@ -130,6 +132,7 @@ export async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
       secids.set(code, (match[1].toLowerCase() === 'sh' ? '1.' : '0.') + code)
       return { rank: i + 1, code, name: code, changePct: null, tags: [] }
     })
+    validatingRanking = false
     try {
       const quotes = await withDeadline(fetchTencentQuotesByCodes([...secids.keys()]), 3500, 'hot quotes')
       stocks = mergeHotNames(stocks, quotes.filter(q =>
@@ -159,6 +162,7 @@ export async function fetchEastMoneyHot(): Promise<EastMoneyHotResult> {
     })
     return { stocks, detail: stocks.some(missing) ? 'missing' : usedTencent ? 'tencent' : 'eastmoney', usedTencent }
   } catch (err) {
+    if (validatingRanking) recordProviderPayloadError(url)
     console.warn('[HotList] EastMoney hot search failed:', err instanceof Error ? err.message : err)
     throw err
   }

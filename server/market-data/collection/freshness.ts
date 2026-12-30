@@ -165,7 +165,7 @@ export function fallbackComponentFromPrevious(
   })
 }
 
-const STRATEGY_FIELDS = new Set(['limitUp', 'limitDown', 'breadth', 'promotion'])
+const STRATEGY_FIELDS = new Set(['limitUp', 'limitDown', 'breadth', 'promotion', 'totalTurnover', 'indices'])
 
 export function shanghaiCloseMs(tradeDate: string): number {
   return Date.parse(`${tradeDate}T15:00:00+08:00`)
