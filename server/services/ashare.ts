@@ -22,6 +22,9 @@ import {
   type DataComponentQuality,
 } from '../market-data/dataQuality'
 import { buildPointInTimeEvidence, type PointInTimeEvidence } from '../market-data/pointInTime'
+import { getMarketCenterMode } from '../market-data/collection/mode'
+import { readLatestAShare } from '../market-data/collection/reader'
+import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 // hq.sinajs.cn responds in GBK; decoding it as UTF-8 turns stock names into mojibake.
 let gbkDecoder: InstanceType<typeof TextDecoder> | null | undefined
@@ -1783,8 +1786,24 @@ async function fetchVolumeHistory(): Promise<VolumeHistoryResult> {
 
 // ── Main export ────────────────────────────────────────────
 
+export async function collectAShareDataFresh(): Promise<AShareData> {
+  return fetchAShareDataFresh()
+}
+
 export async function fetchAShareData(): Promise<AShareData> {
-  return ashareCache.get()
+  const mode = getMarketCenterMode()
+  if (mode === 'local') {
+    return readLatestAShare({ allowEmpty: true }).data
+  }
+  const data = await ashareCache.get()
+  if (mode === 'shadow') {
+    try {
+      shadowPublishDataset('ashare', data)
+    } catch (err) {
+      console.warn('[MarketCenter] shadow publish ashare failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  return data
 }
 
 async function fetchAShareDataFresh(): Promise<AShareData> {

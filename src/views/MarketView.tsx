@@ -1,3 +1,4 @@
+import MarketHealthPanel from '../components/MarketHealthPanel'
 import { ArrowRight, CalendarBlank, CircleNotch, Compass, Lightning, ShieldCheck } from 'phosphor-react'
 import MacroBanner from '../components/MacroBanner'
 import AShareBanner from '../components/AShareBanner'
@@ -185,6 +186,8 @@ export default function MarketView({
         </div>
         <HotListBanner key={`hot-${selectedDate}-${refreshKey}`} t={t} date={selectedDate} />
       </section>
+
+      <MarketHealthPanel language={language} />
 
       <div className="market-footer-note">
         <Lightning size={15} aria-hidden="true" />

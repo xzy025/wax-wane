@@ -11,6 +11,9 @@ import { staleSourceQuality } from '../lib/lastGood'
 import { fetchThsWebHotList } from '../market-data/providers/ths/web'
 import { fetchTencentQuotesByCodes } from '../market-data/tencentQuote'
 import { fetchDragonTiger as fetchCanonicalDragonTiger } from './moneyflow'
+import { getMarketCenterMode } from '../market-data/collection/mode'
+import { readLatestHotList } from '../market-data/collection/reader'
+import { shadowPublishDataset } from '../market-data/collection/publisher'
 
 export interface HotStock {
   rank: number
@@ -193,8 +196,24 @@ async function fetchDragonTiger(): Promise<DragonTigerStock[]> {
 
 // ── Main export ─────────────────────────────────────────
 
+export async function collectHotListDataFresh(): Promise<HotListData> {
+  return fetchHotListFresh()
+}
+
 export async function fetchHotList(): Promise<HotListData> {
-  return hotListCache.get()
+  const mode = getMarketCenterMode()
+  if (mode === 'local') {
+    return readLatestHotList({ allowEmpty: true }).data
+  }
+  const data = await hotListCache.get()
+  if (mode === 'shadow') {
+    try {
+      shadowPublishDataset('hotlist', data)
+    } catch (err) {
+      console.warn('[MarketCenter] shadow publish hotlist failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  return data
 }
 
 async function fetchHotListFresh(): Promise<HotListData> {
