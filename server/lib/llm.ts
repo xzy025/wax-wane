@@ -4,6 +4,7 @@
 import { SocksProxyAgent } from 'socks-proxy-agent'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import fetch from 'node-fetch'
+import { recordOutboundRequested, recordOutboundSent, isMarketOutboundHost } from '../market-data/collection/outboundHttpMeter'
 
 // ── Proxy ──────────────────────────────────────────────────
 // Route configured external and market-data APIs through the SOCKS proxy.
@@ -75,6 +76,16 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
   } catch {
     // collection abort helper unavailable during early boot
   }
+  const marketOutbound = isMarketOutboundHost(url)
+  if (marketOutbound) recordOutboundRequested(url)
+  let sendAttempt = 0
+  const trackedFetch = async (target: string, init?: any): Promise<FetchResponse> => {
+    if (marketOutbound) {
+      recordOutboundSent(target, sendAttempt)
+      sendAttempt += 1
+    }
+    return fetch(target, init as any)
+  }
   const hostname = new URL(url).hostname
   const isMarket = ['eastmoney.com', 'sinajs.cn', 'gtimg.cn', 'finance.qq.com', 'longhuvip.com', 'quicktiny.cn', 'sse.com.cn', 'szse.cn']
     .some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))
@@ -90,14 +101,15 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
     // 东财每张调度票只允许一次传输。禁止隐式直连重发掩盖 403/429/Retry-After，
     // 网络错误也交给 emFetch 在全域预算内处理。其他市场源维持原有逻辑。
     if (hostname === 'eastmoney.com' || hostname.endsWith('.eastmoney.com')) {
-      return fetch(url, { ...options, agent: marketHttpAgent } as any)
+      return trackedFetch(url, { ...options, agent: marketHttpAgent } as any)
     }
     if (!proxyBypassed(hostname)) {
       let proxied: FetchResponse
       try {
-        proxied = await fetch(url, { ...options, agent: marketHttpAgent } as any)
+        proxied = await trackedFetch(url, { ...options, agent: marketHttpAgent } as any)
       } catch {
         // 代理不可达：直连兜底
+        if (marketOutbound) recordOutboundSent(url, sendAttempt)
         const direct = await fetchDirect(url, options)
         if (direct) {
           markProxyBypass(hostname)
@@ -107,6 +119,7 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
       }
       if (proxied.ok) return proxied
       // 代理可达但被目标拒绝(501/5xx 多为反爬拦截页)：直连往往正常
+      if (marketOutbound) recordOutboundSent(url, sendAttempt)
       const direct = await fetchDirect(url, options)
       if (direct?.ok) {
         markProxyBypass(hostname)
@@ -114,7 +127,7 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
       }
       return proxied
     }
-    return fetch(url, options as any)
+    return trackedFetch(url, options as any)
   }
   const needsProxy =
     url.includes('googleapis.com') ||
@@ -135,10 +148,10 @@ export async function fetchWithProxy(url: string, options: any = {}): Promise<Fe
     // 全市场扫描可能产生数千次行情请求；逐 URL 打日志会淹没真正的
     // 错误并显著增加终端/DevTools 压力。需要逐请求诊断时显式开启。
     if (process.env.MARKET_DATA_PROXY_DEBUG === '1') console.log(`[Proxy] Using proxy for: ${url}`)
-    return fetch(url, { ...options, agent } as any)
+    return trackedFetch(url, { ...options, agent } as any)
   }
   // Without a configured proxy, preserve the existing direct-fetch behavior.
-  return fetch(url, options)
+  return trackedFetch(url, options)
 }
 
 // ── Protocol detection ─────────────────────────────────────

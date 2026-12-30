@@ -207,10 +207,14 @@ export async function fetchHotList(): Promise<HotListData> {
   if (mode === 'local') {
     return gateHotListForConsumers(readLatestHotList({ allowEmpty: true }))
   }
+  const collectionStartedMs = Date.now()
   const data = await hotListCache.get()
   if (mode === 'shadow') {
     try {
-      shadowPublishDataset('hotlist', data)
+      shadowPublishDataset('hotlist', data, {
+        collectionStartedMs,
+        publishMs: Date.now(),
+      })
     } catch (err) {
       console.warn('[MarketCenter] shadow publish hotlist failed:', err instanceof Error ? err.message : err)
     }

@@ -1,28 +1,14 @@
-import { emFetchDebugState } from '../../lib/emFetch'
+import { snapshotOutboundHttp, type OutboundHttpTotals } from './outboundHttpMeter'
 
-export interface TransportTotals {
-  requested: number
-  sent: number
-  retries: number
-}
+export type TransportTotals = OutboundHttpTotals
 
-/** Read process-wide East Money transport counters. Null when unavailable. */
+/**
+ * Outbound market HTTP totals from the shared meter (instrumented in fetchWithProxy).
+ * Covers East Money, Tencent, Sina and other market hosts that exit through that path.
+ */
 export function readEmTransportTotals(): TransportTotals | null {
   try {
-    const collection = emFetchDebugState()?.collection as
-      | { modules?: Record<string, { requested?: number; sent?: number; retries?: number }> }
-      | null
-      | undefined
-    if (!collection?.modules) return null
-    let requested = 0
-    let sent = 0
-    let retries = 0
-    for (const row of Object.values(collection.modules)) {
-      requested += Number(row?.requested ?? 0)
-      sent += Number(row?.sent ?? 0)
-      retries += Number(row?.retries ?? 0)
-    }
-    return { requested, sent, retries }
+    return snapshotOutboundHttp()
   } catch {
     return null
   }

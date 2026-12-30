@@ -129,13 +129,17 @@ export function publishHotListSnapshot(data: HotListData, nowMsOrOpts?: number |
 }
 
 /** Shadow mode: persist a successful legacy read without a second upstream collect. */
-export function shadowPublishDataset(dataset: MarketCenterDataset, payload: unknown, nowMs = Date.now()): void {
+export function shadowPublishDataset(
+  dataset: MarketCenterDataset,
+  payload: unknown,
+  nowMsOrOpts?: number | PublishOptions,
+): void {
   if (dataset === 'ashare') {
-    publishAShareSnapshot(payload as AShareData, nowMs)
+    publishAShareSnapshot(payload as AShareData, nowMsOrOpts)
     return
   }
   if (dataset === 'hotlist') {
-    publishHotListSnapshot(payload as HotListData, nowMs)
+    publishHotListSnapshot(payload as HotListData, nowMsOrOpts)
   }
 }
 

@@ -1797,10 +1797,14 @@ export async function fetchAShareData(): Promise<AShareData> {
   if (mode === 'local') {
     return gateAShareForConsumers(readLatestAShare({ allowEmpty: true }))
   }
+  const collectionStartedMs = Date.now()
   const data = await ashareCache.get()
   if (mode === 'shadow') {
     try {
-      shadowPublishDataset('ashare', data)
+      shadowPublishDataset('ashare', data, {
+        collectionStartedMs,
+        publishMs: Date.now(),
+      })
     } catch (err) {
       console.warn('[MarketCenter] shadow publish ashare failed:', err instanceof Error ? err.message : err)
     }

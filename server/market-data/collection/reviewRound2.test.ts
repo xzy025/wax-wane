@@ -3,6 +3,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import express from 'express'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createComponentQuality, unavailableComponent } from '../dataQuality'
@@ -10,12 +11,13 @@ import { collectMarketCenterDataset } from './collector'
 import { lockFilePath, tryAcquireDatasetLock } from './lock'
 import { resetMarketCenterHealthStore } from './healthStore'
 import { resetMarketCenterModeCache } from './mode'
-import { publishAShareSnapshot, publishHotListSnapshot } from './publisher'
+import { publishAShareSnapshot, publishHotListSnapshot, shadowPublishDataset } from './publisher'
 import { readLatestAShare } from './reader'
 import { resetMarketCenterStore } from './store'
 import { applyAShareFieldFallback, applyHotListFieldFallback } from './fieldFallback'
 import { gateAShareForConsumers } from './strategyGate'
 import { resolvePublishPhase } from './phaseResolve'
+import { resetOutboundHttpForTests, snapshotOutboundHttp } from './outboundHttpMeter'
 import type { AShareData } from '../../services/ashare'
 import type { HotListData } from '../../services/hotlist'
 
@@ -224,68 +226,73 @@ describe('MD-001 review round 2', () => {
 
   it('P1-1b: two real Node child processes contend for the same lock', async () => {
     const root = tempRoot()
-    const harness = path.join(root, 'lockRaceChild.mjs')
-    const harnessSource = [
-      "import fs from 'node:fs'",
-      "import path from 'node:path'",
-      'const root = process.env.LOCK_ROOT',
-      'const readyFile = process.env.READY_FILE',
-      'const resultFile = process.env.RESULT_FILE',
-      'if (!root || !readyFile || !resultFile) process.exit(2)',
-      'function tryAcquire(input) {',
-      "  const dir = path.join(input.root, input.dataset, '.locks')",
-      '  fs.mkdirSync(dir, { recursive: true })',
-      "  const lockPath = path.join(dir, input.tradeDate + '_' + input.phase + '_' + input.scope + '.lock')",
-      "  const runId = String(process.pid) + '-' + Math.random().toString(16).slice(2)",
-      '  const payload = { owner: input.owner, pid: process.pid, runId }',
-      '  try {',
-      "    const fd = fs.openSync(lockPath, 'wx')",
-      '    fs.writeFileSync(fd, JSON.stringify(payload))',
-      '    fs.closeSync(fd)',
-      '    return {',
-      '      runId,',
-      '      release() {',
-      "        try {",
-      "          const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'))",
-      '          if (cur.runId === runId) fs.unlinkSync(lockPath)',
-      '        } catch {}',
-      '      },',
-      '    }',
-      '  } catch {',
-      '    return null',
-      '  }',
-      '}',
-      "const handle = tryAcquire({ root, dataset: 'ashare', tradeDate: '2026-12-30', phase: 'intraday', scope: 'default', owner: 'child:' + process.pid })",
-      "fs.writeFileSync(readyFile, '1')",
-      'await new Promise((r) => setTimeout(r, 800))',
-      "fs.writeFileSync(resultFile, handle ? ('acquired:' + handle.runId) : 'busy')",
-      'if (handle) handle.release()',
-    ].join('\n')
-    fs.writeFileSync(harness, harnessSource)
+    const serverDir = path.resolve(__dirname, '../..')
+    const tsxCli = path.join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs')
+    const lockModule = path.resolve(__dirname, 'lock.ts')
+    const harness = path.join(root, 'lock-race-child.mts')
+    const lockModuleUrl = pathToFileURL(lockModule).href
+    fs.writeFileSync(
+      harness,
+      [
+        "import fs from 'node:fs'",
+        "import { tryAcquireDatasetLock, lockFilePath } from '" + lockModuleUrl + "'",
+        'async function main() {',
+        'const root = process.env.LOCK_ROOT!',
+        'const readyFile = process.env.READY_FILE!',
+        'const resultFile = process.env.RESULT_FILE!',
+        'const handle = tryAcquireDatasetLock({',
+        '  root,',
+        "  dataset: 'ashare',",
+        "  tradeDate: '2026-12-30',",
+        "  phase: 'intraday',",
+        "  scope: 'default',",
+        "  owner: 'child:' + process.pid,",
+        '})',
+        "fs.writeFileSync(readyFile, '1')",
+        'if (handle) {',
+        "  const lockPath = lockFilePath(root, 'ashare', '2026-12-30', 'intraday', 'default')",
+        "  const payload = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { runId: string }",
+        "  fs.writeFileSync(resultFile, JSON.stringify({ status: 'acquired', runId: handle.runId, fileRunId: payload.runId }))",
+        '} else {',
+        "  fs.writeFileSync(resultFile, JSON.stringify({ status: 'busy' }))",
+        '}',
+        'await new Promise((r) => setTimeout(r, 1000))',
+        'if (handle) handle.release()',
+        '}',
+        'main().catch((err) => { console.error(err); process.exit(1) })',
+      ].join('\n'),
+    )
     const readyA = path.join(root, 'ready-a')
     const readyB = path.join(root, 'ready-b')
     const resultA = path.join(root, 'result-a')
     const resultB = path.join(root, 'result-b')
     const spawnChild = (readyFile: string, resultFile: string) =>
-      spawn(process.execPath, [harness], {
+      spawn(process.execPath, [tsxCli, harness], {
         env: { ...process.env, LOCK_ROOT: root, READY_FILE: readyFile, RESULT_FILE: resultFile },
         stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: serverDir,
       })
     const a = spawnChild(readyA, resultA)
     const b = spawnChild(readyB, resultB)
     const waitExit = (child: ReturnType<typeof spawn>, label: string) =>
       new Promise<void>((resolve, reject) => {
-        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(label + ' exit ' + code))))
+        let stderr = ''
+        child.stderr?.on('data', (chunk) => { stderr += String(chunk) })
+        child.on('exit', (code) => {
+          if (code === 0) resolve()
+          else reject(new Error(label + ' exit ' + code + ' ' + stderr))
+        })
       })
     await Promise.all([waitExit(a, 'A'), waitExit(b, 'B')])
-    const ra = fs.readFileSync(resultA, 'utf8')
-    const rb = fs.readFileSync(resultB, 'utf8')
-    const acquired = [ra, rb].filter((x) => x.startsWith('acquired:'))
-    const busy = [ra, rb].filter((x) => x === 'busy')
-    expect(acquired.length).toBe(1)
-    expect(busy.length).toBe(1)
-  }, 20000)
-
+    const ra = JSON.parse(fs.readFileSync(resultA, 'utf8')) as { status: string; runId?: string; fileRunId?: string }
+    const rb = JSON.parse(fs.readFileSync(resultB, 'utf8')) as { status: string; runId?: string; fileRunId?: string }
+    const acquired = [ra, rb].filter((x) => x.status === 'acquired')
+    const busy = [ra, rb].filter((x) => x.status === 'busy')
+    expect(acquired).toHaveLength(1)
+    expect(busy).toHaveLength(1)
+    expect(acquired[0].runId).toBeTruthy()
+    expect(acquired[0].fileRunId).toBe(acquired[0].runId)
+  }, 30000)
   it('P1-2: health uses transport deltas; mock collect marks unmonitored; batches separate from sent', async () => {
     const root = tempRoot()
     process.env.MARKET_CENTER_ROOT = root
@@ -301,19 +308,20 @@ describe('MD-001 review round 2', () => {
     })
     const after = health.readDataset('ashare')
     expect(after.requests).toBe(1)
+    expect(after.transportMonitored).toBe(false)
     expect(after.sent).toBe(0)
     expect(after.retries).toBe(0)
-    expect(after.requests).toBe(1)
 
     const { buildMarketHealthReport } = await import('./health')
     const report = buildMarketHealthReport(Date.parse('2026-12-30T02:01:00.000Z'))
     const row = report.datasets.find((d) => d.dataset === 'ashare')!
     expect(row.health.batches).toBe(1)
-    expect(row.health.batches).toBe(1)
-    expect(row.health.sent).toBe(0)
-    expect(row.health.retries).toBe(0)
+    expect(row.health.requests).toBe(1)
+    expect(row.health.sent).toBe('unmonitored')
+    expect(row.health.retries).toBe('unmonitored')
+    expect(row.health.networkRequested).toBe('unmonitored')
+    expect(row.health.transportMonitored).toBe(false)
   })
-
   it('P1-3: confirmed empty is not unavailable and must not backfill history', () => {
     const prev = sampleAShare('2026-12-30T01:00:00.000Z', '2026-12-30', {
       limitUpCount: 10,
@@ -368,6 +376,7 @@ describe('MD-001 review round 2', () => {
     resetMarketCenterModeCache()
     resetMarketCenterStore(root)
     resetMarketCenterHealthStore(root)
+    resetOutboundHttpForTests()
 
     const nowMs = Date.now()
     const receivedAt = new Date(nowMs).toISOString()
@@ -396,13 +405,18 @@ describe('MD-001 review round 2', () => {
     })
 
     vi.resetModules()
-    const ashareMod = await import('../../services/ashare')
-    const hotMod = await import('../../services/hotlist')
+    resetOutboundHttpForTests()
+    const llm = await import('../../lib/llm')
+    const em = await import('../../lib/emFetch')
+    const proxySpy = vi.spyOn(llm, 'fetchWithProxy').mockImplementation(async (url: string) => {
+      throw new Error('unexpected upstream fetchWithProxy: ' + url)
+    })
+    const emSpy = vi.spyOn(em, 'emFetch').mockImplementation(async (url: string) => {
+      throw new Error('unexpected upstream emFetch: ' + url)
+    })
+
     const marketRouter = (await import('../../routes/market')).default
     const opsRouter = (await import('../../routes/ops')).default
-
-    const freshA = vi.spyOn(ashareMod, 'collectAShareDataFresh')
-    const freshH = vi.spyOn(hotMod, 'collectHotListDataFresh')
 
     const app = express()
     app.use(marketRouter)
@@ -411,6 +425,8 @@ describe('MD-001 review round 2', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as { port: number }
     const base = `http://127.0.0.1:${port}`
+
+    const before = snapshotOutboundHttp()
 
     const healthBefore = await fetch(`${base}/api/ops/market-health`).then((r) => r.json()) as { mode: string }
     expect(healthBefore.mode).toBe('local')
@@ -433,16 +449,35 @@ describe('MD-001 review round 2', () => {
       await fetch(`${base}/api/hotlist`)
     }
 
-    expect(freshA).not.toHaveBeenCalled()
-    expect(freshH).not.toHaveBeenCalled()
+    const after = snapshotOutboundHttp()
+    expect(after.requested - before.requested).toBe(0)
+    expect(after.sent - before.sent).toBe(0)
+    expect(after.retries - before.retries).toBe(0)
+    expect(proxySpy).not.toHaveBeenCalled()
+    expect(emSpy).not.toHaveBeenCalled()
 
     const healthAfter = await fetch(`${base}/api/ops/market-health`).then((r) => r.json()) as { datasets: Array<{ dataset: string; health: { batches?: number; requests?: number } }> }
     const ashareHealth = healthAfter.datasets.find((d) => d.dataset === 'ashare')
     expect(ashareHealth).toBeTruthy()
-    // No collector batches from reads/refresh in local mode.
     expect(ashareHealth!.health.batches ?? ashareHealth!.health.requests).toBe(0)
 
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
   }, 60000)
-})
+  it('P0-2b: shadow publish keeps collection start phase across the close bell', () => {
+    const root = tempRoot()
+    process.env.MARKET_CENTER_ROOT = root
+    resetMarketCenterStore(root)
+    resetMarketCenterHealthStore(root)
 
+    const start = Date.parse('2026-12-30T06:59:58.000Z') // 14:59:58 +08
+    const end = Date.parse('2026-12-30T07:00:02.000Z') // 15:00:02 +08
+    shadowPublishDataset(
+      'ashare',
+      sampleAShare(new Date(end).toISOString(), '2026-12-30'),
+      { collectionStartedMs: start, publishMs: end },
+    )
+    const latest = resetMarketCenterStore(root).readLatest<AShareData>('ashare')!
+    expect(latest.phase).toBe('intraday')
+    expect(latest.tradeDate).toBe('2026-12-30')
+  })
+})

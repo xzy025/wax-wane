@@ -115,7 +115,11 @@ export async function collectMarketCenterDataset(
   health.recordAttempt(dataset, new Date(startedMs).toISOString())
   const deadlineMs = options?.deadlineMs ?? 45_000
   const metricsStarted = Date.now()
-  const transportBefore = readEmTransportTotals()
+  const usingInjectedCollector = Boolean(
+    (dataset === 'ashare' && options?.collectAShare) ||
+    (dataset === 'hotlist' && options?.collectHotList)
+  )
+  const transportBefore = usingInjectedCollector ? null : readEmTransportTotals()
 
   try {
     if (dataset === 'ashare') {
@@ -139,7 +143,7 @@ export async function collectMarketCenterDataset(
         networkRequested: delta.requested,
         durationMs: Date.now() - metricsStarted,
         at: pointer.publishedAt,
-        transportMonitored: delta.monitored,
+        transportMonitored: !usingInjectedCollector && delta.monitored,
       })
       return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
     }
@@ -164,7 +168,7 @@ export async function collectMarketCenterDataset(
       networkRequested: delta.requested,
       durationMs: Date.now() - metricsStarted,
       at: pointer.publishedAt,
-      transportMonitored: delta.monitored,
+      transportMonitored: !usingInjectedCollector && delta.monitored,
     })
     return { ok: true, dataset, snapshotId: pointer.snapshotId, publishedAt: pointer.publishedAt }
   } catch (err) {
@@ -183,7 +187,7 @@ export async function collectMarketCenterDataset(
       retries: delta.retries,
       networkRequested: delta.requested,
       durationMs: Date.now() - metricsStarted,
-      transportMonitored: delta.monitored,
+      transportMonitored: !usingInjectedCollector && delta.monitored,
       failureKind: classified.kind,
     })
     return {
