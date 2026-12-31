@@ -2,6 +2,19 @@ import type { Final, FinalRow } from '../../shared/auctionResearch'
 
 type Dict = Record<string, unknown>
 const MAX_ROWS = 20_000
+const rankingErrors = {
+  'all-zero': '开盘金额全为零，无法确认竞价排行，请稍后重采。',
+  'non-positive': '百强榜含非正开盘金额，请核对数据源。',
+  'out-of-order': '百强榜未按开盘金额从高到低排列，请核对查询和分页。',
+  incomplete: '百强榜必须包含完整的 100 条记录，请核对分页。',
+}
+
+export class AuctionRankingError extends Error {
+  constructor(readonly code: keyof typeof rankingErrors) {
+    super(rankingErrors[code])
+    this.name = 'AuctionRankingError'
+  }
+}
 
 function record(value: unknown): Dict {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('竞价文件结构异常')
@@ -22,7 +35,7 @@ function validDate(date: string) {
   )
 }
 
-function captureTime(value: unknown, date: string): string {
+export function captureTime(value: unknown, date: string): string {
   if (
     typeof value !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
@@ -43,7 +56,7 @@ function captureTime(value: unknown, date: string): string {
 
 // Convert decimal yuan to fen, or lots to shares, before multiplying. A fraction
 // of a lot is legitimate only when it represents a whole number of shares.
-function hundredths(value: unknown): number {
+export function hundredths(value: unknown): number {
   if (typeof value !== 'string' && typeof value !== 'number') throw Error('竞价值缺失')
   const text = String(value).trim()
   if (text.length > 32 || !/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2}0*)?$/.test(text))
@@ -97,17 +110,20 @@ export function parseFinal(input: unknown, date: string): Final {
     throw Error('竞价来源、版本或阶段不符')
   if (!validDate(date) || doc.date !== date) throw Error('竞价交易日不符')
   const capturedAt = captureTime(doc.capturedAt, date)
+  const scope = doc.scope
+  if (scope === 'top100' && doc.total !== 100) throw new AuctionRankingError('incomplete')
   const total = count(doc.total)
   const pageSize = count(doc.pageSize)
-  const scope = doc.scope
   if (
     (scope !== 'market' && scope !== 'top100' && scope !== 'sample') ||
-    (scope === 'top100' && total > 100) ||
     (scope === 'market' && total <= 100)
   )
     throw Error('竞价名单范围与总数不符')
   const pageCount = Math.ceil(total / pageSize)
-  if (!Array.isArray(doc.pages) || doc.pages.length !== pageCount) throw Error('竞价分页不完整')
+  if (!Array.isArray(doc.pages) || doc.pages.length !== pageCount) {
+    if (scope === 'top100') throw new AuctionRankingError('incomplete')
+    throw Error('竞价分页不完整')
+  }
   const pages = new Set<number>()
   const codes = new Set<string>()
   const rows: FinalRow[] = []
@@ -117,17 +133,27 @@ export function parseFinal(input: unknown, date: string): Final {
     const index = count(page.page)
     if (index > pageCount || pages.has(index)) throw Error('竞价页码越界或重复')
     pages.add(index)
-    const expected = Math.min(pageSize, total - (index - 1) * pageSize)
-    if (!Array.isArray(page.rows) || page.rows.length !== expected)
+    const start = (index - 1) * pageSize
+    const expected = Math.min(pageSize, total - start)
+    if (!Array.isArray(page.rows) || page.rows.length !== expected) {
+      if (scope === 'top100') throw new AuctionRankingError('incomplete')
       throw Error('竞价页内记录数不符')
-    for (const row of page.rows) {
+    }
+    for (const [offset, row] of page.rows.entries()) {
       const { result, amountFen } = parseAuctionRow(row, date)
       if (codes.has(result.code)) throw Error('竞价名单含重复证券')
       codes.add(result.code)
       totalFen += amountFen
       if (!Number.isSafeInteger(totalFen)) throw Error('竞价总额超出可核验范围')
-      rows.push(result)
+      rows[start + offset] = result
     }
+  }
+  // Check provider order across page boundaries before sorting for display.
+  if (scope !== 'sample' && totalFen === 0) throw new AuctionRankingError('all-zero')
+  if (scope === 'top100') {
+    if (rows.some((row) => !row.amount)) throw new AuctionRankingError('non-positive')
+    if (rows.some((row, i) => i > 0 && row.amount > rows[i - 1].amount))
+      throw new AuctionRankingError('out-of-order')
   }
   rows.sort((a, b) => b.amount - a.amount || a.code.localeCompare(b.code))
   return { date, capturedAt, scope, total, rows }

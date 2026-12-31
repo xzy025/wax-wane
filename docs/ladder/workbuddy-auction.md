@@ -17,12 +17,29 @@
 
 ```text
 执行 wax-wane 当日竞价榜。按北京时间取交易日 D（YYYY-MM-DD）。仅在确认当日为沪深交易日且 09:25:15 至 09:29:59 之间执行，否则退出。若 D:\AI\market-data\auction\D\0925.json 已存在则跳过，D 表示实际日期。不要修改项目、设置、凭据或发送消息。
-仅调用一次通达信 MCP tdx_screener，message 为当日中文日期加“集合竞价金额排行”（例如 2026年12月28日集合竞价金额排行），rang=AG，pageNo=1，pageSize=100。不重试。确认 meta.code=0、meta.rang=AG、meta.total=100、meta.pageNo=1、meta.currentPageCount=100 且有 100 条。必须有当日精确字段“开盘金额<br>YYYY.MM.DD0#”。不得替换为最新价、涨幅、全天成交额或前一日数据。
+仅调用一次通达信 MCP tdx_screener，message 为当日中文日期加“集合竞价金额排行”（例如 2026年12月28日集合竞价金额排行），rang=AG，pageNo=1，pageSize=100。不重试。确认 meta.code=0、meta.rang=AG、meta.total=100、meta.pageNo=1、meta.currentPageCount=100 且有 100 条。必须有当日精确字段“开盘金额<br>YYYY.MM.DD0#”。不得替换为最新价、涨幅、全天成交额或前一日数据。用脚本按原始页序校验 100 个不同代码、金额全部为正且从高到低（允许相等）。全零、含零、缺值或乱序均停止，报告原因，不写 inbox，不运行导入，不自行排序。
 用脚本从真实 MCP 返回对象保留 meta 的 code、rang、total、pageNo、currentPageCount、pageSize、query（后两者若存在），data 的 sec_code、sec_name、当日开盘金额原始列，保留字段原名和数值。不能转抄、推算、猜测或补行。无法取得原始结构化响应、额度不足、时间过早、数据不全或报错均停下说明原因。原始页封装为 UTF-8 JSON，结构为 {"scope":"top100","capturedAt":"实际获取时间，ISO 8601 含时区","pageSize":100,"pages":[{"meta":原始元数据对象,"data":原始数据数组}]}。禁止写入认证信息。生成 D:\AI\market-data\workbuddy-inbox\D-top100.json，自动创建目录，禁止覆盖已有文件。
-在 D:\AI\codex\wax-wane-auction 下运行下面的命令，替换独立参数 D 和文件名里的 D 为实际 YYYY-MM-DD，盘符不变。
+在已包含本轮校验的 D:\AI\codex\wax-wane-auc-001 下运行下面的命令，替换独立参数 D 和文件名里的 D 为实际 YYYY-MM-DD，盘符不变。
 .\server\node_modules\.bin\tsx.cmd server/scripts/importAuctionPages.ts D D:\AI\market-data\workbuddy-inbox\D-top100.json D:\AI\market-data\auction
 完成后只报告返回状态、条数和文件路径。不要自行改写正式目录。
 ```
+
+## 2A. 09:26 逐股观察池试采
+
+下面的提示词可单独复制给 WorkBuddy。先用原来的三只样本做一次试采。目录指向本轮开发工作树，切换部署后需同步替换脚本路径。后端读取的 AUCTION_RESEARCH_ROOT 应与命令最后一个参数一致。逐股接口和选股接口都来自通达信，只检查同源一致性。采集时刻是收到响应的时间，不能证明行情在该秒已更新。
+
+```text
+执行一次 wax-wane 竞价观察池试采。北京时间确认今天为沪深交易日 D（YYYY-MM-DD），仅在 09:26:00 至 09:26:59 发起。所有路径只替换独立日期 D 或文件名中的日期 D，保留盘符。禁止修改项目、凭据、定时任务、榜单或发送消息。
+工作目录 D:\AI\codex\wax-wane-auc-001。先确认 server\scripts\importAuctionWatchlist.ts 和 server\node_modules\.bin\tsx.cmd 存在。若 D:\AI\market-data\auction\D\quotes-0925.json 或 D:\AI\market-data\workbuddy-inbox\D-quotes-0925.json 已存在，跳过，不覆盖。
+只用通达信 MCP tdx_quotes 批量查询沪市 600000、深市 000001 和 300750 一次。不支持批量、额度不足或无法读取结构化原始响应时停止并报告，不重试、不改用选股接口。记录真实收包时间，若达到 09:30 则停止。
+用脚本从原始结果按证券代码提取数据，禁止模型转抄、按位置配对、补值、换算或使用最新成交额。生成 UTF-8 JSON 对象，字段仅有 version 数字 1、source 字符串 "workbuddy-tdx-mcp/tdx_quotes"、date 字符串 D、capturedAt 实际收包 ISO 时间含时区、requested 数组 ["600000","000001","300750"]、rows 数组。
+rows 每项只含 code 六位字符串、name 真实简称（可省略）、HQDate 原值和 ProInfo 对象（仅保留 OpenAmo 原值）。保留错日和零值，字段缺失就省略，没返回的代码只保留在 requested。代码无法识别、重复或越界则停止。禁止包含认证信息。独占新建 D:\AI\market-data\workbuddy-inbox\D-quotes-0925.json，目录不存在可创建。
+替换日期后运行
+.\server\node_modules\.bin\tsx.cmd server/scripts/importAuctionWatchlist.ts D D:\AI\market-data\workbuddy-inbox\D-quotes-0925.json D:\AI\market-data\auction
+报告退出码、实际收包时间、请求数、有效金额数、错日数、输出路径。有效数为零也要如实报告，不能据此判断资金态度。不要写 0925.json，不触发推送。
+```
+
+若盘后补采当日榜单，保留实际采集时间，沿用第 2 节的完整性校验。开盘后采集的数据只供复盘。观察池可以单独显示，缺榜或只有样本榜时不产生逐股排名。只有有效的正式榜单有资格进入原有推送流程。
 
 ## 3. 全量分页验证
 

@@ -21,6 +21,7 @@ export function normalizeAuctionPages(input: unknown, date: string) {
       !meta ||
       meta.code !== 0 ||
       meta.rang !== 'AG' ||
+      !Number.isSafeInteger(meta.total) ||
       !Array.isArray(data) ||
       meta.currentPageCount !== data.length ||
       (meta.pageSize != null && Number(meta.pageSize) !== pageSize) ||

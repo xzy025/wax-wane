@@ -168,7 +168,7 @@ export function parseRawRanking(raw: unknown, date: string, modified: string) {
       ...(complete ? { open: line[price], openDate: date, [volume]: line[volume] } : {}),
     }
   })
-  const ranking = parseFinal(
+  return parseFinal(
     {
       version: 1,
       date,
@@ -182,7 +182,4 @@ export function parseRawRanking(raw: unknown, date: string, modified: string) {
     },
     date,
   )
-  const amounts = new Map(ranking.rows.map((r) => [r.code, r.amount]))
-  if (rows.some((r, i) => amounts.get(String(r.code)) !== ranking.rows[i].amount)) throw Error()
-  return ranking
 }

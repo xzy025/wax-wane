@@ -88,7 +88,13 @@ it('does not accept partial, unsorted or wrong-day ranking exports', () => {
   }
   const doc = ranking()
   doc.data.reverse()
-  expect(() => parseRawRanking(doc, date, modified)).toThrow()
+  expect(() => parseRawRanking(doc, date, modified)).toThrow(
+    expect.objectContaining({ code: 'out-of-order' }),
+  )
+  for (const row of doc.data) row['开盘金额<br>2025.03.110#'] = 0
+  expect(() => parseRawRanking(doc, date, modified)).toThrow(
+    expect.objectContaining({ code: 'all-zero' }),
+  )
 })
 it('checks dated fields without using the undated price', () => {
   const doc = ranking()

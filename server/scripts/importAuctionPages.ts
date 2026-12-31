@@ -1,6 +1,6 @@
-import { readFile, mkdir, link, unlink, writeFile, lstat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { readFile, lstat } from 'node:fs/promises'
+import { publishAuctionFile } from './auctionFile'
+import { AuctionRankingError } from '../services/auctionImport'
 import { normalizeAuctionPages } from '../services/auctionPages'
 import { validAuctionDate } from '../services/auctionResearch'
 
@@ -13,18 +13,7 @@ async function main() {
     JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')),
     date,
   )
-  if (output) {
-    const folder = resolve(output, date)
-    await mkdir(folder, { recursive: true })
-    if (!(await lstat(folder)).isDirectory()) throw Error()
-    const tmp = join(folder, randomUUID() + '.tmp')
-    await writeFile(tmp, JSON.stringify(doc), { flag: 'wx' })
-    try {
-      await link(tmp, join(folder, '0925.json'))
-    } finally {
-      await unlink(tmp)
-    }
-  }
+  if (output) await publishAuctionFile(output, date, '0925.json', doc)
   console.log(
     JSON.stringify({
       date,
@@ -38,9 +27,11 @@ async function main() {
 }
 main().catch((e) => {
   console.error(
-    e?.code === 'EEXIST'
-      ? '终值已存在，禁止覆盖'
-      : '导入失败，请检查交易日、原始分页、字段及目录权限',
+    e instanceof AuctionRankingError
+      ? `导入失败 [${e.code}] ${e.message}`
+      : e?.code === 'EEXIST'
+        ? '终值已存在，禁止覆盖'
+        : '导入失败，请检查交易日、原始分页、字段及目录权限',
   )
   process.exitCode = 1
 })
