@@ -71,6 +71,18 @@ function sample(date = '2026-11-06'): AuctionResearch {
   }
 }
 
+const plan: NonNullable<AuctionResearch['plan']> = {
+  signalDate: '2026-11-06',
+  targetDate: '2026-11-09',
+  generatedAt: '2026-11-06T07:40:00Z',
+  omitted: 7,
+  warnings: ['缺少板块名单'],
+  rows: [
+    { code: '600012', name: '候选甲', boards: 3, priority: 1, reasons: ['连板', '自选'] },
+    { code: '600013', name: '候选乙', boards: null, priority: 3, reasons: ['消息'] },
+  ],
+}
+
 describe('auction research', () => {
   afterEach(() => {
     cleanup()
@@ -213,6 +225,75 @@ describe('auction research', () => {
     expect(third).toHaveTextContent('榜单未覆盖')
     expect(within(third).getAllByText('—')).toHaveLength(2)
     expect(screen.getByRole('table', { name: '竞价成交额排名' })).toBeVisible()
+  })
+
+  it('shows the plan and its research hypothesis even before the first auction report', async () => {
+    const user = userEvent.setup()
+    const sentiment = {
+      phase: '分歧',
+      expectation: '观察修复',
+      evidence: ['炸板率走高'],
+      checks: ['最高板反馈'],
+    }
+    const data = {
+      ...sample(),
+      date: null,
+      dates: [],
+      stages: [],
+      rows: [],
+      warnings: [],
+      plan: { ...plan, sentiment },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(data)),
+    )
+    render(<AuctionResearchPanel />)
+    const card = within(await screen.findByRole('article', { name: '竞价观察计划' }))
+    expect(card.getByText('竞价观察计划 · 2026-11-09')).toBeVisible()
+    expect(card.getByText(/信号日 2026-11-06 .*15:40:00/)).toBeVisible()
+    expect(card.getByText(/7 家未纳入/)).toBeVisible()
+    expect(card.getByText('缺少板块名单')).toBeVisible()
+    expect(card.getByText('研究假设 · 分歧')).toBeVisible()
+    expect(card.getByText('次日预期 · 观察修复')).toBeVisible()
+    expect(card.getByText('依据 · 炸板率走高')).toBeVisible()
+    expect(card.getByText('待验证 · 最高板反馈')).toBeVisible()
+    expect(card.getByText('候选甲')).not.toBeVisible()
+    await user.click(card.getByText('观察计划明细'))
+    const [, first, second] = within(
+      card.getByRole('table', { name: '竞价候选名单' }),
+    ).getAllByRole('row')
+    expect(within(first).getByText('连板、自选')).toBeVisible()
+    expect(within(first).getByText('1')).toBeVisible()
+    expect(within(first).getByText('3')).toBeVisible()
+    expect(within(second).getByText('—')).toBeVisible()
+    expect(screen.queryByText('手机简报预览')).not.toBeInTheDocument()
+  })
+
+  it('isolates the latest plan and diagnostics from selected dates and replay', async () => {
+    const user = userEvent.setup()
+    const response = (date?: string) =>
+      Response.json({ ...sample(date), plan, planWarning: '观察池待核验' })
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(response())
+        .mockResolvedValueOnce(response('2026-11-05'))
+        .mockResolvedValueOnce(response()),
+    )
+    render(<AuctionResearchPanel />)
+    expect(await screen.findByText('观察池待核验')).toBeVisible()
+    expect(screen.getByText('竞价报告 · 2026-11-06')).toBeVisible()
+    expect(screen.getByRole('article', { name: '竞价观察计划' })).toBeVisible()
+    await user.selectOptions(screen.getByLabelText('竞价报告日期'), '2026-11-05')
+    await screen.findByText('本地预览 2026-11-05')
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+    expect(screen.queryByText('观察池待核验')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('竞价数据来源'), 'replay')
+    await screen.findByText('本地预览 2026-11-06')
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+    expect(screen.queryByText('观察池待核验')).not.toBeInTheDocument()
   })
 
   it('withholds ranking when final validation fails', async () => {

@@ -1,3 +1,5 @@
+import type { AuctionPlan } from './auctionPlan'
+
 export interface FinalRow {
   code: string
   name: string
@@ -54,6 +56,8 @@ export interface AuctionWatchlist {
 }
 
 export interface AuctionResearch {
+  plan?: AuctionPlan
+  planWarning?: string
   watchlist?: AuctionWatchlist
   samples?: AuctionSample[]
   dates: string[]

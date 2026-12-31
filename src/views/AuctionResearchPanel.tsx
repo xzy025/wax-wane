@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowsClockwise, CellSignalHigh, DeviceMobile } from 'phosphor-react'
+import type { AuctionPlan } from '../../shared/auctionPlan'
 import type { AuctionResearch, AuctionStage, AuctionWatchlist } from '../../shared/auctionResearch'
 import './AuctionResearchPanel.css'
 
@@ -252,6 +253,69 @@ function Watchlist({ capturedAt, rows }: AuctionWatchlist) {
   )
 }
 
+function ObservationPlan({ plan }: { plan: AuctionPlan }) {
+  const { rows, sentiment } = plan
+  return (
+    <div className="ar-observation-grid">
+      <article aria-label="竞价观察计划">
+        <div className="ar-heading">
+          <h3>竞价观察计划 · {plan.targetDate}</h3>
+          <span>{rows.length} 家候选</span>
+        </div>
+        <small>
+          信号日 {plan.signalDate} · 上海时间 {clock.format(new Date(plan.generatedAt))} 生成
+        </small>
+        {sentiment && (
+          <div className="ar-summary">
+            <h3>研究假设 · {sentiment.phase}</h3>
+            <p>次日预期 · {sentiment.expectation}</p>
+            {sentiment.evidence.length > 0 && <p>依据 · {sentiment.evidence.join(' · ')}</p>}
+            {sentiment.checks.length > 0 && <p>待验证 · {sentiment.checks.join(' · ')}</p>}
+          </div>
+        )}
+        {(plan.omitted > 0 || plan.warnings.length > 0) && (
+          <ul className="ar-warnings">
+            {plan.omitted > 0 && <li>已达观察池上限，另有 {plan.omitted} 家未纳入。</li>}
+            {plan.warnings.map((warning, i) => (
+              <li key={i}>{warning}</li>
+            ))}
+          </ul>
+        )}
+        <details className="ar-phone">
+          <summary>
+            观察计划明细<span>优先级 1 最高</span>
+          </summary>
+          <div className="ar-scroll" tabIndex={0} role="region" aria-label="横向滚动查看计划明细">
+            <table aria-label="竞价候选名单">
+              <thead>
+                <tr>
+                  <th>优先级</th>
+                  <th>证券</th>
+                  <th>连板数</th>
+                  <th>入池原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.code}>
+                    <td>{row.priority}</td>
+                    <td>
+                      <strong>{row.name}</strong>
+                      <small>{row.code}</small>
+                    </td>
+                    <td>{row.boards ?? '—'}</td>
+                    <td>{row.reasons.join('、')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </article>
+    </div>
+  )
+}
+
 function Report({ data }: { data: AuctionResearch }) {
   const valid =
     data.stages.some((stage) => stage.phase === '0925' && stage.status === 'imported') &&
@@ -416,6 +480,17 @@ export default function AuctionResearchPanel({ refreshKey = 0 }: { refreshKey?: 
           </button>
         </div>
       </div>
+      {!replay && !date && data?.planWarning && (
+        <p className="ar-notice" role="status">
+          {data.planWarning}
+        </p>
+      )}
+      {!replay && !date && data?.plan && (
+        <>
+          <ObservationPlan key={data.plan.targetDate} plan={data.plan} />
+          {data.date && <h3>竞价报告 · {data.date}</h3>}
+        </>
+      )}
       {data?.date ? (
         <Report key={data.date} data={data} />
       ) : (
