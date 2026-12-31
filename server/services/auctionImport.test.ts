@@ -44,13 +44,10 @@ describe('WorkBuddy opening auction export', () => {
     expect(() => parseRow({ [handsKey]: '1.01', [amountKey]: '1,021.10' })).toThrow()
   })
 
-  it('keeps amount-only rankings unverified and distinguishes zero from missing', () => {
+  it('keeps amount-only samples unverified and distinguishes zero from missing', () => {
     for (const amount of [0, 54.19]) {
       const entry = { code: '920001', name: '*ST样本', [amountKey]: amount, now_price: 8 }
-      const result = parseFinal(
-        { ...document, scope: 'top100', pages: [{ page: 1, rows: [entry] }] },
-        date,
-      )
+      const result = parseFinal({ ...document, pages: [{ page: 1, rows: [entry] }] }, date)
       expect(result.rows[0]).toEqual({
         code: entry.code,
         name: entry.name,
@@ -149,6 +146,21 @@ describe('WorkBuddy opening auction export', () => {
       '600001',
       '600002',
     ])
+  })
+
+  it('rejects unusable stored rankings even when every row parses independently', () => {
+    const read = (scope: string, total: number, zero = false) => {
+      const rows = Array.from({ length: total }, (_, i) => ({
+        code: String(600000 + i),
+        name: '样本',
+        [amountKey]: zero ? 0 : i + 1,
+      }))
+      return parseFinal({ ...document, scope, total, pageSize: 200, pages: [{ page: 1, rows }] }, date)
+    }
+    expect(() => read('top100', 100, true)).toThrow(expect.objectContaining({ code: 'all-zero' }))
+    expect(() => read('top100', 100)).toThrow(expect.objectContaining({ code: 'out-of-order' }))
+    expect(() => read('top100', 99)).toThrow(expect.objectContaining({ code: 'incomplete' }))
+    expect(() => read('market', 101, true)).toThrow(expect.objectContaining({ code: 'all-zero' }))
   })
 
   it('merges and ranks all 5,582 synthetic records including a short final page', () => {

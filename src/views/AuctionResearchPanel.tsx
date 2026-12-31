@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowsClockwise, CellSignalHigh, DeviceMobile } from 'phosphor-react'
-import type { AuctionResearch, AuctionStage } from '../../shared/auctionResearch'
+import type { AuctionResearch, AuctionStage, AuctionWatchlist } from '../../shared/auctionResearch'
 import './AuctionResearchPanel.css'
 
 const stages = { '0915': '可撤单阶段', '0920': '锁单阶段', '0925': '竞价终值' }
@@ -199,6 +199,59 @@ function SnapshotCards({ data }: { data: AuctionResearch }) {
     </div>
   )
 }
+
+const watchStatus = {
+  match: '金额一致',
+  different: '金额不一致',
+  uncovered: '榜单未覆盖',
+  unavailable: '金额不可用',
+  unverified: '暂无可比榜单',
+  wrongDate: '行情日期不符',
+}
+
+function Watchlist({ capturedAt, rows }: AuctionWatchlist) {
+  const available = rows.filter((row) => row.amount !== null).length
+  return (
+    <div className="ar-observations">
+      <div className="ar-heading">
+        <h3>竞价观察池 · 通达信同源核对</h3>
+        <small>
+          有效金额覆盖 {available} / {rows.length} 家 · 上海时间{' '}
+          {clock.format(new Date(capturedAt))} 采集
+        </small>
+      </div>
+      <p>逐股快照仅供观察，不参与排名或推送。零值及缺失金额均记为不可用。</p>
+      <div className="ar-scroll" tabIndex={0} role="region" aria-label="横向滚动查看观察池明细">
+        <table aria-label="竞价观察池">
+          <thead>
+            <tr>
+              <th>证券</th>
+              <th>核对状态</th>
+              <th>快照金额（元）</th>
+              <th>榜单名次</th>
+              <th>榜单金额（元）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.code}>
+                <td>
+                  {row.name && <strong>{row.name}</strong>}
+                  <small>{row.code}</small>
+                </td>
+                <td>{watchStatus[row.status]}</td>
+                <td>{row.amount === null ? '—' : count.format(row.amount)}</td>
+                <td>{row.rank ?? '—'}</td>
+                <td>{row.rankAmount === null ? '—' : count.format(row.rankAmount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function Report({ data }: { data: AuctionResearch }) {
   const valid =
     data.stages.some((stage) => stage.phase === '0925' && stage.status === 'imported') &&
@@ -216,6 +269,7 @@ function Report({ data }: { data: AuctionResearch }) {
         </ul>
       )}
       {data.samples?.length ? <SnapshotCards data={data} /> : null}
+      {data.watchlist?.rows.length ? <Watchlist {...data.watchlist} /> : null}
       {valid && data.scope ? (
         <>
           <dl className="ar-metrics">
@@ -244,7 +298,7 @@ function Report({ data }: { data: AuctionResearch }) {
         </>
       ) : (
         <p className="ar-notice">
-          {data.samples?.length
+          {data.samples?.length || data.watchlist?.rows.length
             ? '仅有逐股快照，尚无独立成交额排名。'
             : '暂无通过校验的竞价终值，暂不展示成交额排名。'}
         </p>

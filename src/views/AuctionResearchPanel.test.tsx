@@ -135,6 +135,86 @@ describe('auction research', () => {
     expect(fetch.mock.calls[2][0]).toBe('/api/relay/auction-research?source=replay')
   })
 
+  it('keeps the watchlist visible without a ranking and distinguishes missing or wrong-day quotes', async () => {
+    const data = sample()
+    data.stages[2].status = 'invalid'
+    data.rows = []
+    data.scope = null
+    data.total = 0
+    data.preview = ''
+    const empty = { name: null, amount: null, rank: null, rankAmount: null }
+    data.watchlist = {
+      capturedAt: '2026-11-06T01:26:05Z',
+      rows: [
+        { ...empty, code: '000001', amount: 32100, status: 'unverified' },
+        { ...empty, code: '000002', status: 'wrongDate' },
+        { ...empty, code: '000003', status: 'unavailable' },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(data)),
+    )
+    render(<AuctionResearchPanel />)
+    const table = await screen.findByRole('table', { name: '竞价观察池' })
+    expect(screen.getByText(/有效金额覆盖 1 \/ 3 家 · 上海时间 .*09:26:05/)).toBeVisible()
+    expect(within(table).getByText('32,100')).toBeVisible()
+    expect(within(table).getByText('暂无可比榜单')).toBeVisible()
+    expect(within(table).getByText('行情日期不符')).toBeVisible()
+    expect(within(table).getByText('金额不可用')).toBeVisible()
+    expect(within(table).queryByText('0')).not.toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: '竞价成交额排名' })).not.toBeInTheDocument()
+  })
+
+  it('compares exact amounts without treating an uncovered quote as a zero', async () => {
+    const data = sample()
+    data.scope = 'market'
+    data.watchlist = {
+      capturedAt: '2026-11-06T09:26:05+08:00',
+      rows: [
+        {
+          code: '600001',
+          name: '测试甲',
+          amount: 200000,
+          rank: 1,
+          rankAmount: 200000,
+          status: 'match',
+        },
+        {
+          code: '600002',
+          name: '测试乙',
+          amount: 40000.01,
+          rank: 2,
+          rankAmount: 40000,
+          status: 'different',
+        },
+        {
+          code: '600003',
+          name: null,
+          amount: 30000,
+          rank: null,
+          rankAmount: null,
+          status: 'uncovered',
+        },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(data)),
+    )
+    render(<AuctionResearchPanel />)
+    const table = await screen.findByRole('table', { name: '竞价观察池' })
+    const [, first, second, third] = within(table).getAllByRole('row')
+    expect(first).toHaveTextContent('金额一致')
+    expect(second).toHaveTextContent('金额不一致')
+    expect(within(second).getByText('40,000.01')).toBeVisible()
+    expect(within(second).getByText('2')).toBeVisible()
+    expect(within(second).getByText('40,000')).toBeVisible()
+    expect(third).toHaveTextContent('榜单未覆盖')
+    expect(within(third).getAllByText('—')).toHaveLength(2)
+    expect(screen.getByRole('table', { name: '竞价成交额排名' })).toBeVisible()
+  })
+
   it('withholds ranking when final validation fails', async () => {
     const data = sample()
     data.stages[2].status = 'invalid'

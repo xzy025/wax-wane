@@ -9,7 +9,8 @@ import {
   listTradingDates,
 } from './tradingCalendar'
 import { parseSnapshots, parseRawRanking } from './auctionSnapshots'
-import { parseFinal } from './auctionImport'
+import { parseWatchlist } from './auctionWatchlist'
+import { AuctionRankingError, parseFinal } from './auctionImport'
 import { readCapture } from './relayCapture'
 import { cacheDir } from './relayPools'
 
@@ -269,7 +270,8 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue
       stage.status = 'invalid'
-      stage.note = '文件、日期、时间、分页或数值未通过校验'
+      stage.note =
+        e instanceof AuctionRankingError ? e.message : '文件、日期、时间、分页或数值未通过校验'
       result.warnings.push(stamp(phase) + ' 校验失败，已隔离。')
     }
   }
@@ -296,6 +298,20 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
         }
       }
     }
+  }
+  // Enrich the page after building the phone preview, even when the ranking failed.
+  async function withWatchlist(folder: string, day: string) {
+    try {
+      result.watchlist = parseWatchlist(
+        await readJson(join(folder, day, 'quotes-0925.json')),
+        day,
+        final,
+      )
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
+        result.warnings.push('观察池文件校验失败，已隔离。')
+    }
+    return result
   }
   if (replay) {
     try {
@@ -361,7 +377,7 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
           ...result.warnings,
           '来源：通达信 tdx_quotes',
         ].join('\n')
-        return result
+        return withWatchlist(root, target)
       }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -382,8 +398,13 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
         )
     }
     result.warnings.push('缺少有效终值，不生成成交榜或推送。')
-    return result
+    return withWatchlist(root, target)
   }
+  if (
+    result.stages[2].capturedAt &&
+    Date.parse(final.capturedAt) >= Date.parse(target + 'T09:30:00+08:00')
+  )
+    result.warnings.push('榜单在开盘后采集，仅供复盘，不能证明 09:27 已可用。')
   result.total = final.total
   result.scope = final.scope
   result.verified = final.rows.filter((r) => r.open !== null && r.hands !== null).length
@@ -441,7 +462,7 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
     pair.length ? '来源：通达信 MCP 及 TdxAiData · 仅供复盘' : '来源：通达信 MCP · 仅供复盘',
   ]
   result.preview = lines.join('\n')
-  if (replay) return result
+  if (replay) return withWatchlist(root, target)
   if (
     process.env.AUCTION_RESEARCH_PUSH_ENABLED === 'true' &&
     process.env.SERVERCHAN_SEND_KEY?.trim() &&
@@ -462,5 +483,5 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') result.delivery = 'unknown'
   }
-  return result
+  return withWatchlist(root, target)
 }

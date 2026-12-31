@@ -41,7 +41,20 @@ export interface AuctionSample {
   rankAmount: number | null
 }
 
+export interface AuctionWatchlist {
+  capturedAt: string
+  rows: {
+    code: string
+    name: string | null
+    amount: number | null
+    rank: number | null
+    rankAmount: number | null
+    status: 'match' | 'different' | 'uncovered' | 'unavailable' | 'unverified' | 'wrongDate'
+  }[]
+}
+
 export interface AuctionResearch {
+  watchlist?: AuctionWatchlist
   samples?: AuctionSample[]
   dates: string[]
   date: string | null
