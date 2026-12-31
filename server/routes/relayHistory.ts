@@ -7,6 +7,7 @@ import { isTradingDay, shanghaiClockAt } from '../services/tradingCalendar'
 import { parseRelayHistory } from '../services/relayHistoryParser'
 import { buildRelayFive, readRelayTrend } from '../services/relayFive'
 
+import { loadCurrentPlan } from '../services/auctionPlan'
 import { loadAuction, validAuctionDate } from '../services/auctionResearch'
 
 const router = Router()
@@ -59,7 +60,9 @@ router.get('/api/relay/auction-research', async (req, res) => {
       (date !== undefined && (typeof date !== 'string' || !validAuctionDate(date)))
     )
       return res.status(400).json({ error: '请指定有效交易日' })
-    return res.json(await loadAuction(date, req.query.source === 'replay'))
+    const report = await loadAuction(date, req.query.source === 'replay')
+    if (!date && !req.query.source) Object.assign(report, await loadCurrentPlan())
+    return res.json(report)
   } catch {
     return res.status(503).json({ error: '本地竞价档案读取失败' })
   }
