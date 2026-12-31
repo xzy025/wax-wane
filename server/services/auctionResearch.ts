@@ -16,7 +16,7 @@ import { cacheDir } from './relayPools'
 
 const phases = ['0915', '0920', '0925'] as const
 type Phase = (typeof phases)[number]
-type Window = Map<string, number>
+type Window = Map<string, { time: string; price: number }>
 function stamp(phase: Phase) {
   return phase.slice(0, 2) + ':' + phase.slice(2)
 }
@@ -82,7 +82,7 @@ function windowData(x: Record<string, unknown>, date: string, phase: Phase, stag
       r.volume < 0
     )
       throw Error()
-    prices.set(r.code, r.price)
+    prices.set(r.code, { time: r.time, price: r.price })
   }
   stage.count = prices.size
   stage.requested = x.requested
@@ -321,6 +321,46 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
         final,
       )
       result.samples = samples
+      // Both interfaces use the same provider. A different quote second cannot prove a price error.
+      for (const phase of ['0915', '0920'] as const) {
+        const sdk = prices[phase]
+        let matched = 0,
+          shifted = 0,
+          missing = 0,
+          timely = 0
+        const conflicts: string[] = []
+        for (const sample of samples) {
+          const quote = phase === '0915' ? sample.early : sample.locked
+          if (quote.offset <= 10) timely++
+          const point = sdk?.get(sample.code)
+          if (!point) missing++
+          else if (point.time !== quote.time.replaceAll(':', '')) shifted++
+          else if (point.price === quote.price) matched++
+          else conflicts.push(sample.code)
+        }
+        const tag = stamp(phase)
+        result.summary.push(
+          tag +
+            ' MCP 首 10 秒覆盖 ' +
+            timely +
+            '/' +
+            samples.length +
+            ' 家。' +
+            (sdk
+              ? '与 TdxAiData 同秒同价 ' +
+                matched +
+                ' 家，同秒异价 ' +
+                conflicts.length +
+                ' 家，错时 ' +
+                shifted +
+                ' 家，未覆盖 ' +
+                missing +
+                ' 家。'
+              : '缺少可对照的 TdxAiData 快照。'),
+        )
+        if (conflicts.length)
+          result.warnings.push(tag + ' 通达信两接口同秒虚拟价不一致：' + conflicts.join('、'))
+      }
       const early = samples.flatMap((s) => [s.early, s.locked])
       const exact = samples.filter((s) => !s.final.delta).length
       const hasRanking = final && final.scope !== 'sample'
@@ -393,7 +433,7 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
             ' 虚拟价（元） · 按文件顺序展示前 5 家 · ' +
             Array.from(window)
               .slice(0, 5)
-              .map(([code, price]) => code + ' ' + price.toFixed(2))
+              .map(([code, { price }]) => code + ' ' + price.toFixed(2))
               .join('，'),
         )
     }
@@ -429,8 +469,8 @@ export async function loadAuction(date?: string, replay = false): Promise<Auctio
     rank: i + 1,
     boards: context.boards.get(r.code) ?? null,
     previousBroken: context.broken.has(r.code),
-    price0915: prices['0915']?.get(r.code) ?? null,
-    price0920: prices['0920']?.get(r.code) ?? null,
+    price0915: prices['0915']?.get(r.code)?.price ?? null,
+    price0920: prices['0920']?.get(r.code)?.price ?? null,
   }))
   const pair = result.rows.filter((r) => r.price0915 !== null && r.price0920 !== null)
   if (pair.length)

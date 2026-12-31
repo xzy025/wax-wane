@@ -133,6 +133,32 @@ test('quotes and raw ranking are joined only in replay and corrupt ranks stay is
   vi.setSystemTime(afternoon)
   await utimes(join(root, date, '0925-top100-raw.json'), afternoon, afternoon)
   expect((await loadAuction(date, true)).warnings.join('')).not.toContain('开盘后采集')
+  expect(result.summary.join('')).toContain('09:15 MCP 首 10 秒覆盖 0/1')
+  const compare = async (time: string, price: number, code = '600000') => {
+    await writeFile(
+      join(replay, date, '0915.json'),
+      JSON.stringify({
+        version: 1,
+        source: 'tdxaidata',
+        date,
+        mode: 'replay',
+        phase: '0915',
+        requested: 1,
+        capturedAt: date + 'T09:27:00+08:00',
+        rows: [{ code, time, price, volume: 1, leaveQty: 0 }],
+      }),
+    )
+    return loadAuction(date, true)
+  }
+  expect((await compare('091501', 12)).summary.join('')).toContain('错时 1 家')
+  Object.assign(stages['0915'][0], { market: '09:15:01', offsetSeconds: 1 })
+  await writeFile(
+    join(replay, date, 'quotes-audit.json'),
+    JSON.stringify({ version: 1, date, source: 'workbuddy-tdx-mcp/tdx_quotes', stages }),
+  )
+  expect((await compare('091501', 10)).summary.join('')).toContain('同秒同价 1 家')
+  expect((await compare('091501', 12)).warnings.join('')).toContain('同秒虚拟价不一致：600000')
+  expect((await compare('091501', 10, '000001')).summary.join('')).toContain('未覆盖 1 家')
   raw.data.reverse()
   await publish()
   const invalid = await loadAuction(date, true)

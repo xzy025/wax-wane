@@ -95,3 +95,18 @@ python -B server/scripts/audit_workbuddy_quotes.py D:\AI\market-data\workbuddy-c
 导出模式返回 0 表示文件已原子发布，带标签的迟到快照和疑似浮点差异允许保留。缺阶段、金额冲突、未核实、代码不齐或已有文件时返回 2。禁止将验证目录设置为推送目录。
 
 在 server/.env 配置 AUCTION_REPLAY_ROOT 指向上例 replay 目录，AUCTION_CHECK_ROOT 指向其上一级 workbuddy-check，重启后端，选择「连板天梯 → 集合竞价 → 验证回放」。只把实采偏移用于展示，迟到快照不写入首笔排名。只读目录中的每个日期优先读取已校验的 0925.json。若缺失，可对照 AUCTION_CHECK_ROOT 下同日目录中的 0925-top100-raw.json。该文件须含 MCP 原始 meta、data；查询明确为同日金额降序，首个分页恰好 100 条，按日期列校验。文件时间仅作导入时序检查，不能证明行情时间。缺少榜单时只显示样本，榜单未覆盖的股票不计为差异。两接口同属通达信，交叉检查仅验证同源一致性。
+
+## 5. 三阶段同秒核验试采
+
+只做一次交易日验证。以下为 WorkBuddy 提示词，需先确认 MCP 额度。已有同类任务时复用，避免重复请求。本次试采与第 2A、2B 节的 09:26 任务二选一。行情时间落在窗口内不代表一开窗就收到，也不能证明真实隔夜委托数量。
+
+```text
+仅在已确认的下一个沪深交易日做一次试采，使用北京时间。为 09:15、09:20、09:25 三个时间点准备同一批 600000（沪市）、000001 和 300750（深市）。提前准备好脚本，每个时点到达后立即调用一次通达信 MCP tdx_quotes 批量查询，目标为首 10 秒。不能批量就停止并说明，不拆分、不重试、不改用 screener。若已错过对应分钟，记录缺失，不补造快照。不要改项目、凭据或推送。
+D 是实际交易日 YYYY-MM-DD，P 是 0915、0920 或 0925。每次仅独占新建 D:\AI\market-data\workbuddy-check\D\P-raw.json。按原始结构化返回用脚本提取，禁止模型转抄，禁止认证信息，禁止覆盖。根对象 stage 为 P，scheduledAt 为目标时刻 ISO 8601 含时区，fetchedBy 为 "workbuddy-tdx-mcp/tdx_quotes"，quotes 是三行数组。
+每行含 code 六位字符串、setcode 沪 1 深 0、requestTime 和 responseTime 的真实请求及收包时间（ISO 8601 含时区）、quote 对象。quote 保留 BaseInfo 的 Code、Setcode、Name、Unit，HQInfo 的 HQDate、HQTime、Open、Volume、Amount，ProInfo 的 OpenAmo，以及 BspInfo 前两档的 BuyP、SellP、BuyV、SellV。保持原值和对象层级，按 BaseInfo.Code 配对。字段缺失就省略，禁止用零补齐。
+三阶段结束后，在 D:\AI\codex\wax-wane-auc-001 运行以下命令，替换日期目录 D，保留盘符。
+python -B server/scripts/audit_workbuddy_quotes.py D:\AI\market-data\workbuddy-check\D --export-replay D:\AI\market-data\workbuddy-check\replay
+报告每阶段真实行情秒、请求延迟、首 10 秒覆盖数、金额精确一致数、待核数、退出码及输出路径。导出成功只代表可供回放，不能视作实盘验收。不得写正式目录或触发推送。
+```
+
+如另有同日 TdxAiData 的 0915.json 或 0920.json，可放在 AUCTION_REPLAY_ROOT 下同一日期目录。验证回放按交易日、股票代码和行情秒对齐虚拟价，错时与未覆盖单列。两个接口同属通达信，不能证明跨供应商一致性。终值金额用同期有效的榜单核验。缺榜时仍可看到样本价量复算结果。
