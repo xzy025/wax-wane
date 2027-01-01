@@ -1,11 +1,12 @@
 /// <reference types="vitest/config" />
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { defineConfig, type ProxyOptions } from 'vite'
+import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import { localProxyHeaders } from './server/http/localProxy'
 import tailwindcss from '@tailwindcss/vite'
 import { DEV_LOCALHOST_TOKEN, readDotEnvValue, resolveBindHost } from './server/http/bind'
+import { formatBuildMetaContent, resolveBuildInfo } from './server/http/buildInfo'
 
 // The 挥手研究 console (huishou-research.html -> src/huishouResearchMain.tsx) is
 // a private strategy entry, gitignored in the public repo. Only register it as a
@@ -43,12 +44,38 @@ function apiProxy(token: string): ProxyOptions {
   }
 }
 
+function waxWaneBuildInfoPlugin(): Plugin {
+  const info = resolveBuildInfo({ cwd: process.cwd() })
+  return {
+    name: 'wax-wane-build-info',
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'wax-wane-build',
+            content: formatBuildMetaContent(info),
+          },
+          injectTo: 'head',
+        },
+      ]
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'build-info.json',
+        source: `${JSON.stringify(info, null, 2)}\n`,
+      })
+    },
+  }
+}
+
 export default defineConfig(() => {
   const host = localBindHost()
   const token = localApiToken()
   const proxy = apiProxy(token)
   return {
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), waxWaneBuildInfoPlugin()],
   resolve: {
     alias: {
       '@': '/src',
