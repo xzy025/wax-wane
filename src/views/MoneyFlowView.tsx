@@ -3,7 +3,10 @@ import { ArrowClockwise, ArrowUp, ArrowDown, ChartBar } from 'phosphor-react'
 import { useMoneyFlow, useTradingDates, type LhbStock, type ResonanceStock, type Seat } from '../hooks/useMoneyFlow'
 import MarketDatePicker, { getLastTradingDay } from '../components/MarketDatePicker'
 import SeatRankingsPanel from './SeatRankingsPanel'
+import { GlassLayer, GlassLens } from '../components/liquid-glass'
 import type { Translation } from '../types'
+
+const TRACK_OPTICS = { pointerLight: false }
 
 interface MoneyFlowViewProps {
   t: Translation
@@ -111,17 +114,22 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
       {error && <div className="banner-error">{data ? m.previous : m.loadFail}</div>}
 
       <div className="dt-segs">
-        <div className="seg-group" role="radiogroup" aria-label={m.periodLabel}>
+        <div className="seg-group lg-seg-group" role="radiogroup" aria-label={m.periodLabel} data-glass-host="">
+          <GlassLayer surface="hybrid" swell={false} pull={false} optics={TRACK_OPTICS} />
+          <GlassLens value={String(period)} />
           {([1, 3, 5] as Period[]).map((p) => (
             <button
               key={p}
               type="button"
               role="radio"
               aria-checked={period === p}
-              className={`seg-btn ${period === p ? 'active' : ''}`}
+              className={`seg-btn lg-seg-btn ${period === p ? 'active' : ''}`}
               onClick={() => setPeriod(p)}
             >
-              {p === 1 ? m.periods.today : p === 3 ? m.periods.d3 : m.periods.d5}
+              {period === p && <span data-glass-highlight="" className="lg-lens-highlight" />}
+              <span className="lg-segmented-text">
+                {p === 1 ? m.periods.today : p === 3 ? m.periods.d3 : m.periods.d5}
+              </span>
             </button>
           ))}
         </div>
@@ -137,17 +145,20 @@ export default function MoneyFlowView({ t, language }: MoneyFlowViewProps) {
 
       {/* 筛选：净流入/净流出 + 概念 */}
       <div className="dt-filter">
-        <div className="seg-group" role="radiogroup" aria-label={m.filter.all}>
+        <div className="seg-group lg-seg-group" role="radiogroup" aria-label={m.filter.all} data-glass-host="">
+          <GlassLayer surface="hybrid" swell={false} pull={false} optics={TRACK_OPTICS} />
+          <GlassLens value={flow} />
           {(['all', 'inflow', 'outflow'] as FlowFilter[]).map((f) => (
             <button
               key={f}
               type="button"
               role="radio"
               aria-checked={flow === f}
-              className={`seg-btn ${flow === f ? 'active' : ''}`}
+              className={`seg-btn lg-seg-btn ${flow === f ? 'active' : ''}`}
               onClick={() => setFlow(f)}
             >
-              {m.filter[f]}
+              {flow === f && <span data-glass-highlight="" className="lg-lens-highlight" />}
+              <span className="lg-segmented-text">{m.filter[f]}</span>
             </button>
           ))}
         </div>

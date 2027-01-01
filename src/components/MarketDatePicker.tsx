@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { CaretLeft, CaretRight, ArrowClockwise } from 'phosphor-react'
+import { GlassButton } from './liquid-glass'
 import { todayStr, getLastTradingDay } from '../utils/marketHistory'
 import type { Translation } from '../types'
 
@@ -107,16 +108,20 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, re
     setCalMonth(parseInt(parts[1]) - 1)
   }, [selectedDate])
 
-  // Close on click outside
+  // Close on click/tap outside
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => {
+    const handler = (e: Event) => {
       if (ref.current && !ref.current.contains(e.target as Node)) {
         setOpen(false)
       }
     }
+    document.addEventListener('pointerdown', handler)
     document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    return () => {
+      document.removeEventListener('pointerdown', handler)
+      document.removeEventListener('mousedown', handler)
+    }
   }, [open])
 
   // Close on Escape
@@ -161,16 +166,34 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, re
   const today = todayStr()
 
   return (
-    <div className="date-picker" ref={ref}>
-      <button className="date-picker-btn" type="button" onClick={() => setOpen(!open)}>
+    <div className="date-picker lg-row-controls" ref={ref}>
+      <GlassButton
+        size="md"
+        className="date-picker-btn"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         {formatDisplay(selectedDate)}
-      </button>
-      <button className="date-picker-refresh" type="button" disabled={refreshDisabled} onClick={onRefresh} title="刷新数据">
-        <ArrowClockwise size={14} />
-      </button>
+      </GlassButton>
+      <GlassButton
+        size="md"
+        className="date-picker-refresh w-10 !px-0"
+        disabled={refreshDisabled}
+        onClick={onRefresh}
+        title="刷新数据"
+        aria-label="刷新数据"
+      >
+        <ArrowClockwise size={16} />
+      </GlassButton>
 
       {open && (
-        <div className="date-picker-popup">
+        <>
+          <div
+            className="date-picker-backdrop"
+            aria-hidden="true"
+            onClick={() => setOpen(false)}
+          />
+          <div className="date-picker-popup">
           <div className="date-picker-header">
             <button className="date-picker-nav" type="button" onClick={prevMonth}>
               <CaretLeft size={14} />
@@ -215,7 +238,8 @@ export default function MarketDatePicker({ selectedDate, onSelect, onRefresh, re
               )
             })}
           </div>
-        </div>
+          </div>
+        </>
       )}
     </div>
   )

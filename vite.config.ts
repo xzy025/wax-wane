@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { defineConfig, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import { localProxyHeaders } from './server/http/localProxy'
+import tailwindcss from '@tailwindcss/vite'
 import { DEV_LOCALHOST_TOKEN, readDotEnvValue, resolveBindHost } from './server/http/bind'
 
 // The 挥手研究 console (huishou-research.html -> src/huishouResearchMain.tsx) is
@@ -47,7 +48,7 @@ export default defineConfig(() => {
   const token = localApiToken()
   const proxy = apiProxy(token)
   return {
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       '@': '/src',

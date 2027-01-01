@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowClockwise, CaretDown, CaretUp, ChartBar, Crown } from 'phosphor-react'
 import { useThemes, type ThemeBlock, type ThemeRow, type PeerRow } from '../hooks/useThemes'
 import { useSortableRows, type Accessors } from '../hooks/useSortableRows'
+import { GlassButton } from '../components/liquid-glass'
 import type { Translation } from '../types'
 
 interface ThemesViewProps {
@@ -113,15 +114,16 @@ export default function ThemesView({ t, language }: ThemesViewProps) {
             {t.themes.lastUpdated} {lastUpdated.toLocaleTimeString()}
           </span>
         )}
-        <button
-          className="icon-button"
+        <GlassButton
+          size="md"
+          className="w-10 !px-0"
           onClick={refresh}
           disabled={loading}
           aria-label={t.themes.refresh}
           title={t.themes.refresh}
         >
-          <ArrowClockwise size={18} className={loading ? 'spin' : ''} />
-        </button>
+          <ArrowClockwise className={loading ? 'spin' : ''} />
+        </GlassButton>
       </div>
       {error && !themes && <div className="alert-item danger">{t.themes.loadFail}</div>}
       {themes && quoteStatus && quoteStatus !== 'full' && <p className="muted-line">{t.themes.partial}</p>}
